@@ -113,7 +113,8 @@ function exceptionsFor(policy, prefix, options) {
     if (!within) return;
     const directory = /\/\*{1,2}$/.test(toPosix(rule.pattern).replace(/\/+$/, ''));
     const probe = directory ? `${absolute}/.raytrace-policy-probe` : absolute;
-    if (evaluateFileAccess(policy, probe, { ...options, operation: 'read' }).action !== 'allow') return;
+    // Blanket exceptions whitelist every hook/guardrail operation, so skip partial-op allows.
+    if (ENFORCED_OPERATIONS.some((operation) => evaluateFileAccess(policy, probe, { ...options, operation }).action !== 'allow')) return;
     const key = pathKey(prefix.workspaceRelative ? 'workspace' : 'absolute', path.workspaceRelative ?? path.absolute);
     if (seen.has(key)) return;
     seen.add(key);

@@ -90,6 +90,26 @@ rules:
   assert.deepEqual(guardrailsForPlan(result).allowed, ['secrets/public']);
 });
 
+test('a read-only allow above a blanket deny does not emit a blanket exception', (t) => {
+  const root = project(t);
+  write(root, 'secrets/public/readme.md');
+  const text = `
+rules:
+  - pattern: "secrets/public/**"
+    action: allow
+    operations: [read]
+  - pattern: "secrets/**"
+    action: deny
+`;
+  const result = plan(root, text, ['secrets/public/readme.md']);
+  const policy = parseFilePolicy(text);
+  assert.equal(evaluateFileAccess(policy, join(root, 'secrets/public/readme.md'), { workspaceRoot: root, operation: 'read' }).action, 'allow');
+  assert.equal(evaluateFileAccess(policy, join(root, 'secrets/public/readme.md'), { workspaceRoot: root, operation: 'write' }).action, 'deny');
+  assert.ok(!entryFor(result, 'secrets').exceptions.some((entry) => entry.workspaceRelative === 'secrets/public'));
+  assert.ok(result.lockFiles.includes('secrets/public/readme.md'));
+  assert.deepEqual(guardrailsForPlan(result).allowed, []);
+});
+
 test('a deny above an allow cannot be undone by the later allow', (t) => {
   const root = project(t);
   write(root, 'secrets/prod.env');
