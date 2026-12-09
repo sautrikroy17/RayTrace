@@ -32,9 +32,10 @@ function parsed(raw) { try { return JSON.parse(raw); } catch { return null; } }
 
 function resultText(value) {
   if (typeof value === 'string') return value;
-  if (Array.isArray(value) && value.length && value.every((part) => part?.type === 'text' && typeof part.text === 'string')) {
+  if (Array.isArray(value) && value.length && value.every((part) => (part?.type === 'text' || part?.type === 'output_text' || part?.type === undefined) && typeof part.text === 'string')) {
     return value.map((part) => part.text).join('\n');
   }
+  if (Array.isArray(value?.parts)) return resultText(value.parts);
   return value == null ? '' : JSON.stringify(value);
 }
 
@@ -61,20 +62,25 @@ export function recapOutline(trace) {
   // What the agent wrote in the response that proposed a call: its own account of why.
   const notesByExchange = new Map();
   for (const event of events) {
-    if (event.title?.startsWith('Tool result:')) { const raw = parsed(event.raw); if (raw?.call_id) resultsByCall.set(raw.call_id, raw); }
+    if (event.title?.startsWith('Tool result:')) {
+      const raw = parsed(event.raw);
+      const callId = raw?.call_id ?? raw?.tool_use_id ?? raw?.tool_call_id;
+      if (callId) resultsByCall.set(callId, raw);
+    }
     else if (event.title === 'Model answer' && event.exchange_id && event.detail) {
       notesByExchange.set(event.exchange_id, [...(notesByExchange.get(event.exchange_id) ?? []), event.detail]);
     }
   }
   const told = new Set();
   const steps = calls.map((call, index) => {
-    const note = !told.has(call.exchange_id) ? (notesByExchange.get(call.exchange_id) ?? []).join(' ') : '';
-    told.add(call.exchange_id);
+    const note = call.exchange_id && !told.has(call.exchange_id) ? (notesByExchange.get(call.exchange_id) ?? []).join(' ') : '';
+    if (call.exchange_id) told.add(call.exchange_id);
     const changes = call.snapshot?.changed ? (call.snapshot.changes ?? []) : [];
+    const isCommandTool = call.kind === 'command' || /^(?:bash|sh|zsh|fish|pwsh|powershell|cmd|run_shell_command|terminal)$/i.test(call.name ?? '') || /exec|shell/i.test(call.name ?? '');
     // Only a sandbox can contradict the agent: outside one, nothing independent watched.
     const observed = !trace.sandboxId ? undefined
       : call.kernel_confirmed || call.verified ? { ran: true, ...(call.exit_code != null ? { exit_code: call.exit_code } : {}) }
-        : call.name === 'Bash' || /exec|shell/i.test(call.name) ? { ran: false } : undefined;
+        : isCommandTool ? { ran: false } : undefined;
     return {
       step: index + 1, tool: call.name, asked: clip(call.proposed ?? call.name, 220),
       ...(note ? { agent_said_before: clip(note, 260) } : {}),

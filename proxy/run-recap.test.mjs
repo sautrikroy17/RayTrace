@@ -365,3 +365,25 @@ test('recapOutline reads Anthropic content blocks, runner headers, legacy metada
   // Step 5: Plain output mentioning Process exited with code 2 without runner header is ok.
   assert.equal(outline.steps[4].agent_was_told.state, 'ok');
 });
+
+test('recapOutline captures tool_use_id/tool_call_id results and unexecuted lowercase bash commands for OpenCode/Chat runs', () => {
+  const outline = recapOutline({
+    title: 'Run tests in OpenCode sandbox',
+    provider: 'opencode',
+    model: 'claude-sonnet-4-5',
+    sandboxId: 'rtp-1234567890abcdef1234567890abcdef',
+    events: [
+      { title: 'Tool result: bash', raw: JSON.stringify({ type: 'tool_result', tool_use_id: 'toolu_oc_1', is_error: true, content: [{ type: 'text', text: 'npm test exited with 1' }] }) },
+      { title: 'Tool result: run_shell_command', raw: JSON.stringify({ role: 'tool', tool_call_id: 'chat_cmd_2', content: 'ok' }) },
+    ],
+    callVerifications: [
+      { call_id: 'toolu_oc_1', exchange_id: 'ex-1', name: 'bash', kind: 'command', proposed: 'npm test', verified: false, kernel_confirmed: false },
+      { call_id: 'chat_cmd_2', exchange_id: 'ex-2', name: 'run_shell_command', kind: 'command', proposed: 'ls', verified: false, kernel_confirmed: false },
+    ],
+  });
+  assert.ok(outline);
+  assert.deepEqual(outline.steps[0].agent_was_told, { state: 'failed', says: 'npm test exited with 1' });
+  assert.deepEqual(outline.steps[0].sandbox_observed, { ran: false });
+  assert.deepEqual(outline.steps[1].agent_was_told, { state: 'ok', says: 'ok' });
+  assert.deepEqual(outline.steps[1].sandbox_observed, { ran: false });
+});
