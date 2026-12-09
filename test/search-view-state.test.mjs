@@ -48,4 +48,21 @@ test('RT-BUG-016: SearchView keeps selected range and resets offset when clearin
 
   const searchViewSource = readFileSync(new URL('../dashboard/app/search-view.tsx', import.meta.url), 'utf8');
   assert.match(searchViewSource, /clearCustomRange/);
+  assert.match(searchViewSource, /AbortController/);
+});
+
+test('withFilter replaces field aliases cleanly and formatBucketLabel formats sub-day spans with time', async () => {
+  const { withFilter, formatBucketLabel } = await import('../dashboard/app/search-state.ts');
+
+  assert.equal(withFilter('exit:127', 'exit_code', '1'), 'exit_code:1');
+  assert.equal(withFilter('-http:>=400 model:gpt-4o', 'http_status', '200'), 'model:gpt-4o http_status:200');
+  assert.equal(withFilter('status:failed', 'outcome', 'ok'), 'outcome:ok');
+  assert.equal(withFilter('failed tool:Bash', 'outcome', 'ok'), 'tool:Bash outcome:ok');
+  assert.equal(withFilter('sig:abc123', 'signature', 'def456'), 'signature:def456');
+  assert.equal(withFilter('status:failed | stats count by tool', 'outcome', 'ok'), 'outcome:ok | stats count by tool');
+
+  const t1 = Date.UTC(2026, 11, 10, 10, 0, 0);
+  const t2 = Date.UTC(2026, 11, 10, 11, 0, 0);
+  assert.notEqual(formatBucketLabel(t1, 3_600_000), formatBucketLabel(t2, 3_600_000));
+  assert.equal(formatBucketLabel(t1, 86_400_000), formatBucketLabel(t2, 86_400_000));
 });

@@ -51,3 +51,48 @@ export function zoomToBucket(state: SearchState, from: number, bucketMs: number)
 export function clearCustomRange(state: SearchState): SearchState {
   return { ...state, range: '7d', custom: null, offset: 0 };
 }
+
+const FILTER_ALIASES: Record<string, string[]> = {
+  outcome: ['outcome', 'status'],
+  exit_code: ['exit_code', 'exit'],
+  http_status: ['http_status', 'http'],
+  signature: ['signature', 'sig'],
+  tool: ['tool', 'tool_name'],
+};
+
+/** Splits a query at the first unquoted `|` pipe into `[filterHead, pipeSuffix]`. */
+function splitPipe(query: string): [string, string] {
+  let quote: string | null = null;
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i];
+    if (ch === '\\' && quote) { i++; continue; }
+    if (ch === '"' || ch === "'") quote = quote === ch ? null : (quote ?? ch);
+    else if (ch === '|' && !quote) return [query.slice(0, i), query.slice(i)];
+  }
+  return [query, ''];
+}
+
+/** Replace (or append) one `field:value` filter in the filter prefix of the
+ * query, stripping known field aliases and bare `failed`/`failure` tokens. */
+export function withFilter(query: string, field: string, value: string): string {
+  const [head, pipe] = splitPipe(query);
+  const names = FILTER_ALIASES[field] ?? [field];
+  const fieldPattern = new RegExp(`(^|\\s)-?(?:${names.join('|')}):(?:"[^"]*"|\\S+)`, 'gi');
+  let cleaned = head.replace(fieldPattern, ' ');
+  if (field === 'outcome') {
+    cleaned = cleaned.replace(/(^|\s)(?:failed|failure)(?=\s|$)/gi, ' ');
+  }
+  cleaned = cleaned.replace(/\s+/g, ' ').trim();
+  const formatted = /[\s|]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
+  const nextHead = `${cleaned} ${field}:${formatted}`.trim();
+  return pipe ? `${nextHead} ${pipe.trim()}` : nextHead;
+}
+
+/** Formats time-bucket axis/tooltip labels, adding time-of-day for sub-day spans. */
+export function formatBucketLabel(t: number, spanMs?: number | null): string {
+  const date = new Date(t);
+  if (spanMs != null && spanMs > 0 && spanMs < 86_400_000) {
+    return date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  }
+  return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+}

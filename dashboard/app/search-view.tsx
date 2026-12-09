@@ -12,10 +12,12 @@ import {
   applySubmittedQuery,
   clearCustomRange,
   createSearchState,
+  formatBucketLabel,
   RANGES,
   type RangeId,
   selectTimeRange,
   syncExternalQuery,
+  withFilter,
   zoomToBucket,
 } from './search-state';
 
@@ -60,23 +62,15 @@ function renderSnippet(text: string) {
     ? <mark key={index}>{part.slice(1, -1)}</mark> : <span key={index}>{part}</span>));
 }
 
-/** Replace (or append) one `field:value` filter in the query text. */
-function withFilter(query: string, field: string, value: string) {
-  const pattern = new RegExp(`(^|\\s)-?${field}:(?:"[^"]*"|\\S+)`, 'g');
-  const cleaned = query.replace(pattern, ' ').replace(/\s+/g, ' ').trim();
-  const formatted = /[\s|]/.test(value) ? `"${value.replace(/"/g, '')}"` : value;
-  return `${cleaned} ${field}:${formatted}`.trim();
-}
-
 const when = (iso: string) => new Date(iso).toLocaleString(undefined,
   { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
-const dayLabel = (t: number) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 
 /** Stacked bars as plain SVG (no chart dependency): one column per time
  * bucket, segments bottom-up in series order, native tooltips. */
-function StackedBars({ rows, series, height = 110, onBucket }: {
+function StackedBars({ rows, series, spanMs, height = 110, onBucket }: {
   rows: Record<string, number>[];
   series: { key: string; color: string; label: string }[];
+  spanMs?: number | null;
   height?: number;
   onBucket?: (t: number) => void;
 }) {
@@ -86,19 +80,21 @@ function StackedBars({ rows, series, height = 110, onBucket }: {
   const slot = (width - pad) / Math.max(rows.length, 1);
   const barW = Math.max(Math.min(slot - 2, 42), 1);
   const plotH = height - 22;
+  const inferredSpan = spanMs ?? (rows.length >= 2 && Number.isFinite(rows[1]?.t) && Number.isFinite(rows[0]?.t) ? rows[1].t - rows[0].t : null);
   return <svg viewBox={`0 0 ${width} ${height}`} width="100%" height={height} aria-label="Events over time"><title>Events over time</title>
     {rows.map((row, index) => {
       let y = plotH;
       const total = series.reduce((sum, s) => sum + (row[s.key] ?? 0), 0);
+      const label = formatBucketLabel(row.t, inferredSpan);
       return <g key={index} onClick={onBucket ? () => onBucket(row.t) : undefined} style={onBucket ? { cursor: 'pointer' } : undefined}>
-        <title>{`${dayLabel(row.t)} — ${total} events`}</title>
+        <title>{`${label} — ${total} events`}</title>
         {series.map((s) => {
           const h = ((row[s.key] ?? 0) / max) * plotH;
           y -= h;
           return h > 0 ? <rect key={s.key} x={pad + index * slot + (slot - barW) / 2} y={y} width={barW} height={h} fill={s.color} /> : null;
         })}
         {(index === 0 || index === rows.length - 1 || index === Math.floor(rows.length / 2)) &&
-          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{dayLabel(row.t)}</text>}
+          <text x={pad + index * slot + slot / 2} y={height - 4} textAnchor="middle" fontSize="10" fill="currentColor" opacity="0.55">{label}</text>}
       </g>;
     })}
   </svg>;
@@ -119,6 +115,7 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const run = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (initialQuery === lastExternalQuery.current) return;
@@ -133,6 +130,9 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
   }, [range, custom]);
 
   const load = useCallback(async (silent = false) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const mine = ++run.current;
     if (!silent) setLoading(true);
     const { from, to } = bounds();
@@ -144,18 +144,28 @@ export function SearchView({ initialQuery = '', onQuery, onOpenCall, onOpenTrace
     if (to) sigParams.set('to', String(to));
     try {
       const [searchRes, sigRes] = await Promise.all([
-        api().fetch(`/raytace/search?${params}`, { cache: 'no-store' }),
-        api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store' }),
+        api().fetch(`/raytace/search?${params}`, { cache: 'no-store', signal: controller.signal }),
+        api().fetch(`/raytace/search/signatures?${sigParams}`, { cache: 'no-store', signal: controller.signal }),
       ]);
-      if (mine !== run.current) return;
+      if (mine !== run.current || controller.signal.aborted) return;
       if (!searchRes.ok) throw new Error(((await searchRes.json().catch(() => ({}))) as { error?: string }).error ?? `Search returned ${searchRes.status}`);
-      setResult(await searchRes.json() as SearchResult);
-      if (sigRes.ok) setSignatures((await sigRes.json() as { signatures: Signature[] }).signatures ?? []);
+      const nextResult = await searchRes.json() as SearchResult;
+      if (mine !== run.current || controller.signal.aborted) return;
+      setResult(nextResult);
+      if (sigRes.ok) {
+        const sigData = await sigRes.json() as { signatures: Signature[] };
+        if (mine !== run.current || controller.signal.aborted) return;
+        setSignatures(sigData.signatures ?? []);
+      }
       setError(null);
     } catch (caught) {
-      if (mine === run.current) setError(caught instanceof Error ? caught.message : 'Search unavailable. Is the proxy running?');
-    } finally { if (mine === run.current) setLoading(false); }
+      if (mine === run.current && !controller.signal.aborted) {
+        setError(caught instanceof Error ? caught.message : 'Search unavailable. Is the proxy running?');
+      }
+    } finally { if (mine === run.current && !controller.signal.aborted) setLoading(false); }
   }, [query, offset, bounds]);
+
+  useEffect(() => () => { abortRef.current?.abort(); }, []);
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { const timer = setInterval(() => void load(true), 15_000); return () => clearInterval(timer); }, [load]);
