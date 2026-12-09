@@ -103,3 +103,27 @@ test('each registered sandbox is judged by its own project; anything else by the
   assert.equal(firstPattern(await resolve(null)), '/opt/**');
   assert.equal(firstPattern(await resolve(`rtf-${'5'.repeat(32)}`)), '/opt/**');
 });
+
+test('raytrace report evaluates host traces against the current working directory instead of /workspace', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'raytrace-report-host-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const project = join(home, 'host-project');
+  mkdirSync(join(project, 'src'), { recursive: true });
+  const targetFile = join(project, 'src', 'app.js');
+  writeFileSync(targetFile, 'export const ok = true;\n');
+  const store = openEvidenceStore(join(home, 'evidence.db'), { redaction: { enabled: false } });
+  try {
+    const at = 1_796_000_000_000;
+    store.recordExchange({
+      event_type: 'model.exchange', span_id: 'host1', trace_id: 'host1', session_id: null,
+      session_started_at: new Date(at).toISOString(), provider: 'anthropic', route: '/v1/messages', method: 'POST',
+      timestamp: new Date(at + 1000).toISOString(), completed_at: new Date(at + 1400).toISOString(), metrics: {},
+      request: { headers: {}, bytes: 10, sha256: 'req-host1', payload: { model: 'm', tools: [], input: [{ role: 'user', type: 'message', content: 'Read app.js.' }] } },
+      response: { status: 200, headers: {}, bytes: 20, sha256: 'res-host1', payload: { output: [{ type: 'function_call', call_id: 'call_host', name: 'Read', arguments: JSON.stringify({ file_path: targetFile }) }] } },
+    });
+  } finally { store.close(); }
+  const id = JSON.parse(run(home, project, ['traces', '--json']).stdout).traces[0].id;
+  const res = run(home, project, ['report', id]);
+  assert.equal(res.status, 0, res.stderr);
+  assert.doesNotMatch(res.stdout, /outside_workspace/);
+});

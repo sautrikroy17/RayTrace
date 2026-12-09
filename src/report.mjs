@@ -273,7 +273,7 @@ async function localTrace(traceId) {
   try {
     return (await readTraces(store, {
       turnId: traceId, includeHistory: true, evidence: true,
-      policyForSandbox: localPolicyResolver(), workspaceRoot: '/workspace', homeDir: '/home/node',
+      policyForSandbox: localPolicyResolver(),
     })).find((t) => t.id === traceId) ?? null;
   } finally { store.close(); }
 }
