@@ -47,7 +47,12 @@ export function startSandboxBridge({
 
   const server = createServer(async (req, res) => {
     const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
-    const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    let urlObj;
+    try {
+      urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+    } catch {
+      return json(400, { error: 'Invalid request URL.' });
+    }
     const pathname = urlObj.pathname;
     if (req.method === 'GET' && pathname === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
@@ -66,7 +71,11 @@ export function startSandboxBridge({
         res.writeHead(up.status, down);
         if (up.body) for await (const chunk of up.body) if (!res.write(chunk)) await new Promise((r) => res.once('drain', r));
         return res.end();
-      } catch (error) { return json(502, { error: error.message }); }
+      } catch (error) {
+        if (!res.headersSent) return json(502, { error: error.message });
+        if (!res.writableEnded) res.destroy();
+        return;
+      }
     }
     const gem = GEMINI_ROUTE.exec(pathname);
     if (gem) {
