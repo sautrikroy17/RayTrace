@@ -17,6 +17,25 @@ export const isGeminiExchange = (row) => Boolean(row && (row.provider === 'gemin
 
 const stableCallId = (scope, idx, name) => `gemini_${createHash('sha1').update(`${scope ?? ''}:${idx}:${name}`).digest('hex').slice(0, 12)}`;
 const textOf = (parts) => (Array.isArray(parts) ? parts.filter((p) => typeof p?.text === 'string' && !p?.thought).map((p) => p.text).join('') : '');
+const GEMINI_INCOMPLETE_REASONS = new Set(['MAX_TOKENS']);
+const GEMINI_FAILED_REASONS = new Set(['SAFETY', 'RECITATION', 'MALFORMED_FUNCTION_CALL', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII']);
+
+function geminiResponseText(resp) {
+  if (typeof resp === 'string') return resp;
+  if (typeof resp?.output === 'string') return resp.output;
+  if (typeof resp?.content === 'string') return resp.content;
+  if (typeof resp?.result === 'string') return resp.result;
+  return JSON.stringify(resp ?? {});
+}
+
+function geminiTerminalStatus(events, hasCandidates) {
+  const reason = events.findLast((ev) => ev?.candidates?.some((c) => c?.finishReason))
+    ?.candidates?.findLast((c) => c?.finishReason)?.finishReason;
+  if (!reason) return hasCandidates ? 'completed' : undefined;
+  if (GEMINI_INCOMPLETE_REASONS.has(reason)) return 'incomplete';
+  if (GEMINI_FAILED_REASONS.has(reason)) return 'failed';
+  return 'completed';
+}
 
 /** Normalizes a Gemini exchange (JSON or SSE stream) into `{ request, response, metrics }`. */
 export function normalizeGeminiExchange(row) {
@@ -33,11 +52,17 @@ export function normalizeGeminiExchange(row) {
       if (part?.functionCall) {
         const raw = part.functionCall.name, id = part.functionCall.id || stableCallId(scope, callCounter++, raw);
         (callIdsByName.get(raw) ?? callIdsByName.set(raw, []).get(raw)).push(id);
+        input.push({
+          type: 'function_call',
+          call_id: id,
+          name: normalizeGeminiToolName(raw),
+          arguments: JSON.stringify(part.functionCall.args ?? {}),
+        });
       } else if (part?.functionResponse) {
         const raw = part.functionResponse.name, queue = callIdsByName.get(raw);
         const callId = part.functionResponse.id || (queue?.length ? queue.shift() : stableCallId(scope, callCounter++, raw));
         const resp = part.functionResponse.response;
-        input.push({ type: 'function_call_output', call_id: callId, output: typeof resp === 'string' ? resp : JSON.stringify(resp ?? {}), ...(resp?.error ? { is_error: true } : {}) });
+        input.push({ type: 'function_call_output', call_id: callId, output: geminiResponseText(resp), ...(resp?.error ? { is_error: true } : {}) });
       }
     }
   }
@@ -63,6 +88,6 @@ export function normalizeGeminiExchange(row) {
     ...row,
     ...(metrics ? { metrics } : {}),
     request: { ...row.request, payload: { ...reqPayload, model, ...(sysText ? { instructions: sysText } : {}), input } },
-    response: { ...row.response, payload: { ...baseResponse, status: baseResponse.status ?? (hasCandidates ? 'completed' : undefined), output } },
+    response: { ...row.response, payload: { ...baseResponse, status: baseResponse.status ?? geminiTerminalStatus(events, hasCandidates), output } },
   };
 }
