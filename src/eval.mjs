@@ -10,7 +10,7 @@ import { resolve } from 'node:path';
 import { openEvidenceStore } from '../proxy/evidence-store.mjs';
 import { createRedactor, redactionSettings, redactValue } from '../proxy/redact.mjs';
 import { readTraces } from '../proxy/trace-view.mjs';
-import { collectTextParts } from './dataset-export.mjs';
+import { collectTextParts, extractToolCallPayload } from './dataset-export.mjs';
 import { paths } from './paths.mjs';
 import { localPolicyResolver } from './traces.mjs';
 
@@ -63,8 +63,7 @@ function extractCallDetails(trace) {
       }
     }
     if (ev.title?.startsWith('Tool call:')) {
-      const callId = raw.call_id ?? raw.id ?? null;
-      const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
+      const { callId, args } = extractToolCallPayload(raw);
       if (ev.exchange_id) argsByStep.set(stepKey(ev.exchange_id, ev.output_index ?? 0), { callId, args });
     }
   }

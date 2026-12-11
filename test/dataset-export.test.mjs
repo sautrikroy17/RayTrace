@@ -397,3 +397,47 @@ test('dataset export with --output creates an empty file and prints a stderr not
   assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
   assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });
+
+test('buildDatasetRecords extracts tool call arguments across Chat Completions, Anthropic, Gemini, and OpenCode shapes', () => {
+  const records = buildDatasetRecords({
+    id: 'turn_provider_args',
+    startedAt: '2026-12-11T09:00:00.000Z',
+    provider: 'openai',
+    model: 'gpt-5',
+    events: [
+      { exchange_id: 'ex_cc', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ id: 'call_cc', type: 'function', function: { name: 'Bash', arguments: '{"command":"npm test"}' } }) },
+      { exchange_id: 'ex_anth', output_index: 0, title: 'Tool call: Read', raw: JSON.stringify({ type: 'tool_use', tool_use_id: 'toolu_1', input: { file_path: 'README.md' } }) },
+      { exchange_id: 'ex_gem', output_index: 0, title: 'Tool call: Edit', raw: JSON.stringify({ functionCall: { name: 'Edit', args: { file_path: 'src/app.mjs' } } }) },
+      { exchange_id: 'ex_oc', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ type: 'tool', part: { callID: 'oc_1', state: { input: { command: 'ls -la' } } } }) },
+    ],
+    callVerifications: [
+      { call_id: 'call_cc', exchange_id: 'ex_cc', output_index: 0, name: 'Bash', kind: 'command', status: 'completed', exit_code: 0 },
+      { call_id: 'toolu_1', exchange_id: 'ex_anth', output_index: 0, name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+      { call_id: 'gem_synth_0', exchange_id: 'ex_gem', output_index: 0, name: 'Edit', kind: 'file', status: 'in_agent', exit_code: null },
+      { call_id: 'oc_1', exchange_id: 'ex_oc', output_index: 0, name: 'Bash', kind: 'command', status: 'completed', exit_code: 0 },
+    ],
+  });
+  assert.deepEqual(records[0].call.arguments, { command: 'npm test' });
+  assert.deepEqual(records[1].call.arguments, { file_path: 'README.md' });
+  assert.deepEqual(records[2].call.arguments, { file_path: 'src/app.mjs' });
+  assert.deepEqual(records[3].call.arguments, { command: 'ls -la' });
+});
+
+test('buildDatasetRecords disambiguates repeated call_ids in the same exchange by output_index', () => {
+  const [first, second] = buildDatasetRecords({
+    id: 'turn_dup_call_id',
+    startedAt: '2026-12-11T09:30:00.000Z',
+    provider: 'openai',
+    model: 'gpt-5',
+    events: [
+      { exchange_id: 'ex_dup', output_index: 0, title: 'Tool call: Read', raw: JSON.stringify({ call_id: 'dup_1', arguments: '{"file_path":"a.txt"}' }) },
+      { exchange_id: 'ex_dup', output_index: 1, title: 'Tool call: Read', raw: JSON.stringify({ call_id: 'dup_1', arguments: '{"file_path":"b.txt"}' }) },
+    ],
+    callVerifications: [
+      { call_id: 'dup_1', exchange_id: 'ex_dup', output_index: 0, name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+      { call_id: 'dup_1', exchange_id: 'ex_dup', output_index: 1, name: 'Read', kind: 'file', status: 'in_agent', exit_code: null },
+    ],
+  });
+  assert.deepEqual(first.call.arguments, { file_path: 'a.txt' });
+  assert.deepEqual(second.call.arguments, { file_path: 'b.txt' });
+});

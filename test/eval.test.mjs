@@ -307,3 +307,36 @@ test('eval export with --output creates an empty file and prints a stderr notice
   assert.ok(existsSync(outPath), 'an empty file is written even when no records matched');
   assert.match(errOut, /0 records matched/, 'stderr reports 0 records matched');
 });
+
+test('buildEvalRecords extracts tool arguments and call IDs across Chat Completions, Anthropic, Gemini, and OpenCode', () => {
+  const trace = {
+    id: 'turn_eval_providers',
+    provider: 'openrouter',
+    model: 'multi',
+    startedAt: '2026-12-11T09:00:00.000Z',
+    status: 'complete',
+    callVerifications: [
+      { call_id: 'call_cc', exchange_id: 'ex_cc', output_index: 0, name: 'Bash', proposed: 'npm test', status: 'completed', exit_code: 0 },
+      { call_id: 'toolu_1', exchange_id: 'ex_anth', output_index: 0, name: 'Read', proposed: 'README.md', status: 'in_agent', exit_code: null },
+      { call_id: 'gem_0', exchange_id: 'ex_gem', output_index: 0, name: 'Edit', proposed: 'src/app.mjs', status: 'in_agent', exit_code: null },
+      { call_id: 'oc_1', exchange_id: 'ex_oc', output_index: 0, name: 'Bash', proposed: 'ls -la', status: 'completed', exit_code: 0 },
+    ],
+    events: [
+      { exchange_id: 'ex_cc', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ id: 'call_cc', type: 'function', function: { name: 'Bash', arguments: '{"command":"npm test"}' } }) },
+      { exchange_id: 'ex_anth', output_index: 0, title: 'Tool call: Read', raw: JSON.stringify({ type: 'tool_use', tool_use_id: 'toolu_1', input: { file_path: 'README.md' } }) },
+      { exchange_id: 'ex_gem', output_index: 0, title: 'Tool call: Edit', raw: JSON.stringify({ functionCall: { name: 'Edit', args: { file_path: 'src/app.mjs' } } }) },
+      { exchange_id: 'ex_oc', output_index: 0, title: 'Tool call: Bash', raw: JSON.stringify({ type: 'tool', part: { callID: 'oc_1', state: { input: { command: 'ls -la' } } } }) },
+    ],
+  };
+  const effective = effectiveByStep([
+    label({ exchangeId: 'ex_cc', outputIndex: 0, callId: 'call_cc' }),
+    label({ exchangeId: 'ex_anth', outputIndex: 0, callId: 'toolu_1' }),
+    label({ exchangeId: 'ex_gem', outputIndex: 0, callId: 'gem_0' }),
+    label({ exchangeId: 'ex_oc', outputIndex: 0, callId: 'oc_1' }),
+  ]);
+  const [ccRec, anthRec, gemRec, ocRec] = buildEvalRecords(trace, effective);
+  assert.deepEqual(ccRec.call.arguments, { command: 'npm test' });
+  assert.deepEqual(anthRec.call.arguments, { file_path: 'README.md' });
+  assert.deepEqual(gemRec.call.arguments, { file_path: 'src/app.mjs' });
+  assert.deepEqual(ocRec.call.arguments, { command: 'ls -la' });
+});

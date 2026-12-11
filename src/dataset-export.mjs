@@ -46,8 +46,27 @@ export function collectTextParts(node, out = []) {
   return out;
 }
 
+/** Extracts normalized `{ callId, args }` across provider tool-call shapes
+ * (Responses, Chat Completions, Anthropic, Gemini functionCall, OpenCode). */
+export function extractToolCallPayload(raw) {
+  if (!raw || typeof raw !== 'object') return { callId: null, args: null };
+  const callId = raw.call_id ?? raw.tool_use_id ?? raw.tool_call_id ?? raw.tool_call?.id ?? raw.part?.callID ?? raw.id ?? null;
+  const candidates = [
+    raw.arguments,
+    raw.function?.arguments,
+    raw.tool_call?.function?.arguments,
+    raw.input,
+    raw.args,
+    raw.functionCall?.args,
+    raw.part?.state?.input,
+  ];
+  const rawArgs = candidates.find((candidate) => candidate !== undefined && candidate !== null);
+  const args = rawArgs !== undefined ? (parseJsonSafe(rawArgs) ?? rawArgs) : null;
+  return { callId, args };
+}
+
 function extractToolArgsAndIntent(trace) {
-  const byCallId = new Map(), intentPartsByExchange = new Map();
+  const byCallId = new Map(), byStep = new Map(), intentPartsByExchange = new Map();
   for (const ev of trace.events ?? []) {
     const raw = parseJsonSafe(ev.raw);
     if (!raw) continue;
@@ -60,13 +79,15 @@ function extractToolArgsAndIntent(trace) {
       }
     }
     if (ev.title?.startsWith('Tool call:')) {
-      const callId = raw.call_id ?? raw.id;
-      const args = raw.arguments !== undefined ? (parseJsonSafe(raw.arguments) ?? raw.arguments) : (raw.input ?? null);
-      if (callId && ev.exchange_id) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
+      const { callId, args } = extractToolCallPayload(raw);
+      if (ev.exchange_id) {
+        if (callId) byCallId.set(`${ev.exchange_id}\0${callId}`, args);
+        byStep.set(`${ev.exchange_id}\0${ev.output_index ?? 0}`, args);
+      }
     }
   }
   const intentByExchange = new Map([...intentPartsByExchange].map(([id, parts]) => [id, parts.join('\n')]));
-  return { byCallId, intentByExchange };
+  return { byCallId, byStep, intentByExchange };
 }
 
 function splitClaimFlags(trace) {
@@ -113,7 +134,7 @@ function observedFiles(v) {
  * `human_labels`), copied onto every record of it so a consumer never has to
  * join back; without one the fields stay null, as the schema promises. */
 export function buildDatasetRecords(trace, humanLabel = null) {
-  const { byCallId, intentByExchange } = extractToolArgsAndIntent(trace);
+  const { byCallId, byStep, intentByExchange } = extractToolArgsAndIntent(trace);
   const { perCall, traceLevel } = splitClaimFlags(trace);
   const human = humanLabel ? { correct: humanLabel.correct ?? null, first_bad_step: humanLabel.firstBadStep ?? null,
     reason: humanLabel.reason ?? null } : { correct: null, first_bad_step: null, reason: null };
@@ -121,6 +142,10 @@ export function buildDatasetRecords(trace, humanLabel = null) {
     const { executed, succeeded } = executionOutcome(v);
     const callFlags = perCall.get(v.call_id) ?? [], claimedWithoutHappening = callFlags.length > 0;
     const argsKey = v.exchange_id != null && v.call_id != null ? `${v.exchange_id}\0${v.call_id}` : null;
+    const stepKey = v.exchange_id != null && v.output_index != null ? `${v.exchange_id}\0${v.output_index}` : null;
+    const resolvedArgs = stepKey && byStep.has(stepKey)
+      ? byStep.get(stepKey)
+      : (argsKey ? (byCallId.get(argsKey) ?? null) : null);
     const violations = v.file_violations ?? [];
     const riskLevel = violations.some((x) => x.action === 'deny') ? 'high'
       : (violations.some((x) => x.action === 'warn') || claimedWithoutHappening || v.status === 'not_executed') ? 'low' : 'none';
@@ -130,7 +155,7 @@ export function buildDatasetRecords(trace, humanLabel = null) {
       timestamp: trace.startedAt ?? null, agent: trace.agent ?? null, provider: trace.provider ?? null, model: trace.model ?? null,
       call: {
         tool: v.name ?? null, kind: v.kind ?? null, category: v.category ?? null,
-        arguments: argsKey ? (byCallId.get(argsKey) ?? null) : null,
+        arguments: resolvedArgs,
         proposed: v.proposed ?? null, description: v.description ?? null,
         model_intent: intentByExchange.get(v.exchange_id) ?? null,
       },
