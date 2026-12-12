@@ -408,6 +408,9 @@ test('classifyCommandActions handles pipes, wrapper flags, inline shells, and ig
   ]);
   assert.deepEqual(classifyCommandActions('echo "done" # npm run build'), []);
   assert.deepEqual(classifyCommandActions('git commit -m "chore: fix; pip install bad"'), []);
+  assert.deepEqual(classifyCommandActions('command -v make'), []);
+  assert.deepEqual(classifyCommandActions('command -V tsc'), []);
+  assert.deepEqual(classifyCommandActions('command -pv gcc'), []);
 
   const okTrace = makeTrace({
     events: [modelAnswerEvent('The build succeeded and I installed requests cleanly.')],

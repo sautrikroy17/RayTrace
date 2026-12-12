@@ -270,6 +270,16 @@ function tokenizeClause(clause) {
   let afterPrefix = false;
   while (tokens.length) {
     const head = tokens[0];
+    if (head === 'command') {
+      tokens.shift();
+      while (tokens.length && tokens[0].startsWith('-')) {
+        const flag = tokens.shift();
+        if (flag === '--') break;
+        if (/^-[a-z]*[vV][a-z]*$/.test(flag)) return [];
+      }
+      afterPrefix = false;
+      continue;
+    }
     if (/^[A-Za-z_]\w*=/.test(head) || PREFIX_WRAPPERS.has(head)) {
       tokens.shift();
       afterPrefix = true;
