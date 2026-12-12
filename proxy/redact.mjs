@@ -367,9 +367,14 @@ function redactBasicAuth(text, bump) {
   const CODE_BRACKET = 91;
   const CODE_QUOTE = (c) => c === 34 || c === 39 || c === 96;
   const FLAGS = ['-u', '--user', '--proxy-user'];
-  // A quote before the program covers a tool call whose arguments are a JSON
-  // string: `{\"command\":\"curl -u u:p https://x\"}`.
-  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:sudo\s+)?(?:curl|wget)\b/;
+  // curl and wget may be reached through an absolute path (`/usr/bin/curl`),
+  // a `.exe` suffix or quotes, and through a short list of words that only wrap
+  // a command (`time curl`, `env FOO=1 curl`, `xargs curl`, `nohup curl`,
+  // `sudo -E curl`). Reading only a bare first word missed all of these and kept
+  // the password readable. The path is bounded and takes no delimiter, so a long
+  // run of quotes or brackets cannot backtrack (see the timing test); the
+  // lookahead keeps a program whose name merely ends in curl out of it.
+  const AUTH_PROGRAMS = /(?:^|[|;&("'`]\s*)(?:(?:sudo(?:\s+-\S{1,40}){0,8}|time|env(?:\s+\w{1,40}=\S{1,80}){0,8}|xargs(?:\s+-\S{1,40}){0,8}|nohup|command|exec|nice(?:\s+-n\s+\d{1,3})?)\s+){0,4}(?:[^\s"'`(;&|]{0,200}[\/\\])?(?:curl|wget)(?:\.exe)?(?=["']?(?:\s|$))/;
   let out = '';
   let outCursor = 0;
 
