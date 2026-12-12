@@ -345,9 +345,20 @@ function describeFind(words) {
   const under = root ? ` under ${shortPath(root)}` : '';
   // `-delete` removes what matched, so the step is not only a look.
   const verb = args.includes('-delete') ? 'deleted' : 'looked for';
+  // `-type d` restricts matches to directories; say so rather than "files".
+  // Skip negated forms (`! -type d`, `-not -type d`) and compound expressions
+  // (`-type d -o -type f`) where the restriction no longer applies.
+  const typeAt = args.findIndex((arg) => arg === '-type');
+  const typeIsD = typeAt >= 0 && args[typeAt + 1] === 'd';
+  const typeNegated = typeAt > 0 && (args[typeAt - 1] === '!' || args[typeAt - 1] === '-not');
+  const multiType = args.filter((arg) => arg === '-type').length > 1;
+  // `-o`, `-or`, and `,` create compound expressions where -type d no longer
+  // restricts the whole query to directories (the OR branch may match files too).
+  const compound = args.some((arg) => arg === '-o' || arg === '-or' || arg === ',');
+  const kind = typeIsD && !typeNegated && !multiType && !compound ? 'folders' : 'files';
   const what = nameAt >= 0 && args[nameAt + 1]
-    ? `${verb} files named ${clip(args[nameAt + 1], 40)}${under}`
-    : `${verb} files${under}`;
+    ? `${verb} ${kind} named ${clip(args[nameAt + 1], 40)}${under}`
+    : `${verb} ${kind}${under}`;
   // `-exec`, `-execdir`, `-ok` and `-okdir` run a command on every match, so
   // calling the step a look would hide what it did. What that command is cannot
   // be settled here (`-exec grep -l` only reads), so it is named, not guessed.
