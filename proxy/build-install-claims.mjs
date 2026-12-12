@@ -166,42 +166,57 @@ export function extractBuildInstallClaims(text) {
   return claims;
 }
 
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh']);
+const SHELL_VALUED_FLAGS = /^[-+][a-z]*o$/i;
+const PREFIX_WRAPPERS = new Set(['sudo', 'env', 'command', 'exec', 'builtin', 'nohup', 'time']);
+const PREFIX_VALUED_FLAGS = new Set(['-u', '-g', '-C']);
+const TIMEOUT_VALUED_FLAGS = new Set(['-k', '--kill-after', '-s', '--signal']);
+const MAX_SHELL_DEPTH = 4;
+
 function splitShellClauses(command) {
   const parts = [];
-  let current = '';
+  let start = 0;
   let quote = null;
   for (let i = 0; i < command.length; i += 1) {
     const ch = command[i];
     if (quote) {
-      current += ch;
-      if (ch === quote) quote = null;
+      if (ch === '\\' && quote === '"' && i + 1 < command.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
-      current += ch;
       continue;
     }
     if (ch === '\\' && i + 1 < command.length) {
-      current += ch + command[i + 1];
       i += 1;
+      continue;
+    }
+    if (ch === '#' && (i === start || /\s/.test(command[i - 1]))) {
+      parts.push(command.slice(start, i).trim());
+      const nl = command.indexOf('\n', i);
+      if (nl === -1) return parts.filter(Boolean);
+      i = nl;
+      start = nl + 1;
       continue;
     }
     const pair = command.slice(i, i + 2);
     if (pair === '&&' || pair === '||') {
-      parts.push(current.trim());
-      current = '';
+      parts.push(command.slice(start, i).trim());
       i += 1;
+      start = i + 1;
       continue;
     }
-    if (ch === ';' || ch === '\n') {
-      parts.push(current.trim());
-      current = '';
+    if (ch === ';' || ch === '\n' || ch === '|') {
+      parts.push(command.slice(start, i).trim());
+      start = i + 1;
       continue;
     }
-    current += ch;
   }
-  if (current.trim()) parts.push(current.trim());
+  parts.push(command.slice(start).trim());
   return parts.filter(Boolean);
 }
 
@@ -213,36 +228,82 @@ function tokenizeClause(clause) {
     .trim();
   const tokens = [];
   let token = '';
+  let hasToken = false;
   let quote = null;
   for (let i = 0; i < cleaned.length; i += 1) {
     const ch = cleaned[i];
     if (quote) {
-      if (ch === quote) quote = null;
-      else token += ch;
+      if (ch === '\\' && quote === '"' && i + 1 < cleaned.length && (cleaned[i + 1] === '"' || cleaned[i + 1] === '\\')) {
+        token += cleaned[i + 1];
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        token += ch;
+      }
+      hasToken = true;
       continue;
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      hasToken = true;
       continue;
     }
     if (ch === '\\' && i + 1 < cleaned.length) {
       token += cleaned[i + 1];
       i += 1;
+      hasToken = true;
       continue;
     }
     if (/\s/.test(ch)) {
-      if (token) {
+      if (hasToken) {
         tokens.push(token);
         token = '';
+        hasToken = false;
       }
       continue;
     }
     token += ch;
+    hasToken = true;
   }
-  if (token) tokens.push(token);
-  while (tokens.length && /^[A-Za-z_]\w*=/.test(tokens[0])) tokens.shift();
-  if (tokens[0] === 'sudo') tokens.shift();
+  if (hasToken) tokens.push(token);
+  let afterPrefix = false;
+  while (tokens.length) {
+    const head = tokens[0];
+    if (/^[A-Za-z_]\w*=/.test(head) || PREFIX_WRAPPERS.has(head)) {
+      tokens.shift();
+      afterPrefix = true;
+      continue;
+    }
+    if (afterPrefix && head.startsWith('-')) {
+      tokens.splice(0, !head.includes('=') && PREFIX_VALUED_FLAGS.has(head) ? 2 : 1);
+      continue;
+    }
+    if (head === 'timeout') {
+      tokens.shift();
+      while (tokens.length && tokens[0].startsWith('-')) {
+        const flag = tokens.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && TIMEOUT_VALUED_FLAGS.has(flag) && tokens.length) tokens.shift();
+      }
+      if (tokens.length && /^\d+(?:\.\d+)?[smhd]?$/i.test(tokens[0])) tokens.shift();
+      continue;
+    }
+    break;
+  }
   return tokens;
+}
+
+function inlineShellScript(args) {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === '--' || !arg.startsWith('-')) break;
+    if (/^-[a-z]*c[a-z]*$/i.test(arg)) return args[index + 1] ?? null;
+    if (SHELL_VALUED_FLAGS.test(arg)) { index += 2; continue; }
+    index += 1;
+  }
+  return null;
 }
 
 function extractInstallPackages(args) {
@@ -284,16 +345,27 @@ function unwrapPackageManagerArgs(prog, args) {
 /**
  * Classifies one command string into observed build/install operations.
  */
-export function classifyCommandActions(command) {
+export function classifyCommandActions(command, depth = 0) {
   const actions = [];
   const text = String(command ?? '').trim();
-  if (!text) return actions;
+  if (!text || depth > MAX_SHELL_DEPTH) return actions;
 
-  for (const clause of splitShellClauses(text)) {
+  const clauses = splitShellClauses(text);
+  for (const clause of clauses) {
     const tokens = tokenizeClause(clause);
     if (!tokens.length) continue;
+    if (clauses.length === 1 && tokens.length === 1 && text[0] === text.at(-1)
+        && (text[0] === '"' || text[0] === "'") && /\s/.test(tokens[0])) {
+      return classifyCommandActions(tokens[0], depth + 1);
+    }
     let prog = tokens[0].split('/').filter(Boolean).at(-1)?.toLowerCase() ?? '';
     let args = tokens.slice(1);
+
+    if (SHELLS.has(prog)) {
+      const script = depth < MAX_SHELL_DEPTH ? inlineShellScript(args) : null;
+      if (script) actions.push(...classifyCommandActions(script, depth + 1));
+      continue;
+    }
 
     if (prog === 'npx' || (prog === 'npm' && (args[0] === 'exec' || args[0] === 'x'))) {
       const rest = prog === 'npx' ? args : args.slice(1);
@@ -413,8 +485,12 @@ function commandForCall(call) {
 }
 
 function collectCallActions(call) {
+  const hasArgv = Array.isArray(call.argv) && call.argv.length > 0;
   const primaryCommand = commandForCall(call);
-  const actions = classifyCommandActions(primaryCommand).map((action) => ({ ...action, command: primaryCommand }));
+  const rawCommand = hasArgv
+    ? primaryCommand
+    : (typeof call.proposed === 'string' && call.proposed.trim() ? call.proposed.trim() : primaryCommand);
+  const actions = classifyCommandActions(rawCommand).map((action) => ({ ...action, command: primaryCommand }));
   for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
     if (!Array.isArray(child?.argv) || !child.argv.length) continue;
     const childCmd = bareCommand(child.argv);

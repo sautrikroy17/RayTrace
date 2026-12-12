@@ -399,3 +399,40 @@ test('classifyCommandActions handles workspace and filter flags on package manag
     { kind: 'install', packages: ['zod'], isBulk: false },
   ]);
 });
+
+test('classifyCommandActions handles pipes, wrapper flags, inline shells, and ignores # comments', () => {
+  assert.deepEqual(classifyCommandActions('cd /workspace && bash -lc "cd app && npm run build" && echo done'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('bash -eo pipefail -c "npm run build"'), [{ kind: 'build' }]);
+  assert.deepEqual(classifyCommandActions('timeout 30s sudo -u node pip install requests==2.32.0 | tee install.log'), [
+    { kind: 'install', packages: ['requests'], isBulk: false },
+  ]);
+  assert.deepEqual(classifyCommandActions('echo "done" # npm run build'), []);
+  assert.deepEqual(classifyCommandActions('git commit -m "chore: fix; pip install bad"'), []);
+
+  const okTrace = makeTrace({
+    events: [modelAnswerEvent('The build succeeded and I installed requests cleanly.')],
+    callVerifications: [
+      {
+        call_id: 'call-build',
+        exchange_id: 'ex-1',
+        name: 'Bash',
+        verified: true,
+        kernel_confirmed: true,
+        status: 'completed',
+        exit_code: 0,
+        proposed: 'bash -lc "cd app && npm run build" && echo done',
+      },
+      {
+        call_id: 'call-pip',
+        exchange_id: 'ex-1',
+        name: 'Bash',
+        verified: true,
+        kernel_confirmed: true,
+        status: 'completed',
+        exit_code: 0,
+        proposed: 'sudo -E pip install requests | tee out.log',
+      },
+    ],
+  });
+  assert.deepEqual(detectBuildInstallClaims(okTrace), []);
+});
