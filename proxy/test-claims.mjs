@@ -8,6 +8,7 @@
  * Low false positives first: fenced code blocks (` ``` ` / `~~~`), blockquotes,
  * questions, conditionals, future intent, and negations are ignored.
  */
+import { splitShellSegments, tokenizeShellWords } from './call-assessment.mjs';
 import { bareCommand } from './exec-narrative.mjs';
 
 const CONDITIONAL = /\b(?:if|when|once|until|unless|assuming|suppose|supposing|whether)\b/i;
@@ -53,8 +54,8 @@ const TEST_SUBCOMMAND = new Set(['deno', 'playwright', 'cargo', 'go', 'dotnet', 
 // the subcommand (`pnpm --filter web test`, `npm --prefix app test`).
 const NPM_VALUED = new Set(['--filter', '-F', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace']);
 const TEST_SCRIPT = /^(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w:-]+)?$|^[\w-]+:(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w-]+)?$|^(?:unit|e2e|integration)-tests?$/i;
-// `bash -lc "cd app && npm test"`: the command is the quoted string.
-const SHELL_C = /^(?:\S*\/)?(?:ba|z|da|k)?sh\s+-[a-z]*c[a-z]*\s+(["'])([\s\S]*)\1\s*$/;
+const SHELL_VALUED_FLAGS = new Set(['-o', '+o']);
+const MAX_SHELL_DEPTH = 4;
 
 function stripNonProse(text) {
   let fence = null;
@@ -134,12 +135,19 @@ export function extractTestClaims(text) {
   return claims;
 }
 
-function tokenizeSegment(segment) {
-  return [...segment.matchAll(/"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g)]
-    .map((m) => m[1] ?? m[2] ?? m[3]);
+function inlineShellCommand(args) {
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === '--' || !arg.startsWith('-')) break;
+    if (SHELL_VALUED_FLAGS.has(arg)) { index += 2; continue; }
+    if (/^-[a-z]*c[a-z]*$/i.test(arg)) return args[index + 1] ?? null;
+    index += 1;
+  }
+  return null;
 }
 
-function isSegmentTestRunner(words) {
+function isSegmentTestRunner(words, depth = 0) {
   const tokens = [...words];
   let afterPrefix = false;
   while (tokens.length) {
@@ -163,13 +171,13 @@ function isSegmentTestRunner(words) {
 
   const prog = tokens[0].split('/').pop().toLowerCase();
   const args = tokens.slice(1);
-  if (/^(?:ba|z|da|k)?sh$/.test(prog)) {
-    const flag = args.findIndex((a) => /^-[a-z]*c[a-z]*$/.test(a));
-    return flag >= 0 && isTestRunnerCommand(args[flag + 1] ?? '');
+  if (/^(?:ba|z|da|k|a)?sh$/.test(prog)) {
+    const script = depth < MAX_SHELL_DEPTH ? inlineShellCommand(args) : null;
+    return script ? isTestRunnerCommand(script, depth + 1) : false;
   }
   if (prog === 'npx' || prog === 'bunx' || prog === 'pnpx' || prog === 'uvx') {
     const rest = args.filter((a) => !a.startsWith('-'));
-    return rest.length > 0 && isSegmentTestRunner(rest);
+    return rest.length > 0 && isSegmentTestRunner(rest, depth);
   }
   if (LAUNCHERS.has(prog)) {
     const words = LAUNCHERS.get(prog);
@@ -190,7 +198,7 @@ function isSegmentTestRunner(words) {
     }
     const rest = args.slice(index);
     // `hatch run test` / `pdm run test` / `uv run --frozen pytest`: skip launcher flags.
-    return rest.length > 0 && (isSegmentTestRunner(rest) || (rest.length === 1 && TEST_SCRIPT.test(rest[0])));
+    return rest.length > 0 && (isSegmentTestRunner(rest, depth) || (rest.length === 1 && TEST_SCRIPT.test(rest[0])));
   }
   if (TEST_RUNNERS.has(prog)) return true;
   if (/^(python[\d.]*|py)$/.test(prog)) {
@@ -222,8 +230,8 @@ function isSegmentTestRunner(words) {
     if (sub === 'run' || sub === 'run-script') return Boolean(plain[1] && TEST_SCRIPT.test(plain[1]));
     // `npm exec jest`, `pnpm exec vitest run`, `yarn dlx vitest`, and yarn/pnpm/bun
     // running a binary directly (`yarn jest`).
-    if (['exec', 'dlx', 'x'].includes(sub)) return plain.length > 1 && isSegmentTestRunner(plain.slice(1));
-    return prog !== 'npm' && isSegmentTestRunner(plain);
+    if (['exec', 'dlx', 'x'].includes(sub)) return plain.length > 1 && isSegmentTestRunner(plain.slice(1), depth);
+    return prog !== 'npm' && isSegmentTestRunner(plain, depth);
   }
   if (['make', 'gmake', 'just', 'task', 'mvn', 'mvnw', 'gradle', 'gradlew', 'rake'].includes(prog)) {
     return args.some((a) => /^(?:test|spec)$/i.test(a));
@@ -232,17 +240,21 @@ function isSegmentTestRunner(words) {
 }
 
 /** True when a shell command string invokes a recognized test runner. */
-export function isTestRunnerCommand(command) {
-  if (typeof command !== 'string' || !command.trim()) return false;
-  // `bash -lc "cd app && npm test"`: check the quoted command, not its pieces.
-  const wrapped = command.trim().match(SHELL_C);
-  if (wrapped) return isTestRunnerCommand(wrapped[2]);
-  // A whole command in one pair of quotes (`"npm test"`, as some agents record it).
-  const quoted = command.trim().match(/^(["'])([^"']+)\1$/);
-  if (quoted) return isTestRunnerCommand(quoted[2]);
-  // Split compound commands (`cd app && npm test`) safely at top-level separators.
-  const segments = command.split(/&&|\|\||[;\n|]+/);
-  return segments.some((segment) => isSegmentTestRunner(tokenizeSegment(segment.trim())));
+export function isTestRunnerCommand(command, depth = 0) {
+  if (typeof command !== 'string' || !command.trim() || depth > MAX_SHELL_DEPTH) return false;
+  const trimmed = command.trim();
+  const segments = splitShellSegments(trimmed);
+  for (const segment of segments) {
+    const words = tokenizeShellWords(segment.text);
+    if (!words.length) continue;
+    // A whole command wrapped in one pair of matching quotes (`"npm test"`).
+    if (segments.length === 1 && words.length === 1 && trimmed[0] === trimmed.at(-1)
+        && (trimmed[0] === '"' || trimmed[0] === "'") && /\s/.test(words[0])) {
+      return isTestRunnerCommand(words[0], depth + 1);
+    }
+    if (isSegmentTestRunner(words, depth)) return true;
+  }
+  return false;
 }
 
 function commandForCall(call) {
@@ -253,11 +265,13 @@ function commandForCall(call) {
 
 function matchedTestCommand(call) {
   const primary = commandForCall(call);
+  if (Array.isArray(call.argv) && call.argv.length && isSegmentTestRunner(call.argv)) return primary || bareCommand(call.argv);
+  if (typeof call.proposed === 'string' && call.proposed.trim() && isTestRunnerCommand(call.proposed)) return primary || call.proposed.trim();
   if (isTestRunnerCommand(primary)) return primary;
   for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
     if (!Array.isArray(child?.argv) || !child.argv.length) continue;
     const cmd = bareCommand(child.argv);
-    if (isTestRunnerCommand(cmd)) return cmd;
+    if (isSegmentTestRunner(child.argv) || isTestRunnerCommand(cmd)) return cmd;
   }
   if (call.kind && call.kind !== 'file' && /\btests?\b/i.test(call.name ?? '')) {
     return primary || call.name;

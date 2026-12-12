@@ -240,7 +240,7 @@ const MAX_SHELL_DEPTH = 4;
 
 /** Splits a command string into top-level segments, ignoring separators and
  * comments inside quotes and tracking whether a pipe (`|`) follows each piece. */
-function splitShellSegments(command) {
+export function splitShellSegments(command) {
   const text = String(command ?? '');
   const segments = [];
   let start = 0;
@@ -303,7 +303,7 @@ function splitShellSegments(command) {
 
 /** Tokenizes a shell segment while preserving quoted arguments (including spaces
  * inside quotes and inline scripts passed to `sh -c` / `bash -lc`). */
-function tokenizeShellWords(segment) {
+export function tokenizeShellWords(segment) {
   const tokens = [];
   let current = '';
   let hasToken = false;
