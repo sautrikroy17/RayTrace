@@ -365,3 +365,37 @@ test('recapOutline reads Anthropic content blocks, runner headers, legacy metada
   // Step 5: Plain output mentioning Process exited with code 2 without runner header is ok.
   assert.equal(outline.steps[4].agent_was_told.state, 'ok');
 });
+
+test('recapOutline recognizes run_terminal_cmd/terminal/run_command, matches tool_use_id/tool_call_id, falls back to argv, and rejects percent in headline', () => {
+  const outline = recapOutline({
+    title: 'Multi-agent shell tools',
+    provider: 'openai',
+    model: 'gpt-5',
+    sandboxId: 'rtp-1234567890abcdef1234567890abcdef',
+    events: [
+      {
+        title: 'Tool result: run_terminal_cmd',
+        raw: JSON.stringify({ type: 'tool_result', tool_use_id: 'tu-1', is_error: true, content: 'command not found' }),
+      },
+      {
+        title: 'Tool result: terminal',
+        raw: JSON.stringify({ role: 'tool', tool_call_id: 'tc-2', content: 'all good' }),
+      },
+    ],
+    callVerifications: [
+      { call_id: 'tu-1', exchange_id: 'e1', name: 'run_terminal_cmd', argv: ['pytest', '-q'], verified: false, kernel_confirmed: false },
+      { call_id: 'tc-2', exchange_id: 'e2', name: 'terminal', proposed: 'npm test', verified: false, kernel_confirmed: false },
+    ],
+  });
+  assert.equal(outline.steps[0].asked, 'pytest -q');
+  assert.deepEqual(outline.steps[0].sandbox_observed, { ran: false });
+  assert.deepEqual(outline.steps[0].agent_was_told, { state: 'failed', says: 'command not found' });
+  assert.deepEqual(outline.steps[1].sandbox_observed, { ran: false });
+  assert.deepEqual(outline.steps[1].agent_was_told, { state: 'ok', says: 'all good' });
+
+  const parsedRecap = parseRecap(
+    JSON.stringify({ headline: 'Fifty percent faster now', happened: [{ text: 'Ran tests.', steps: [1] }] }),
+    outline,
+  );
+  assert.equal(parsedRecap?.headline, null);
+});
