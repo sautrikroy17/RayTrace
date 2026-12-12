@@ -3,9 +3,9 @@
 // Your project never leaves the machine. The VM runs each sandbox as a Docker
 // container under gVisor; the collector beside it (worker/sandbox) records the
 // commands, files and connections it makes, independently of the agent, and the
-// dashboard shows them, read from the evidence viewer. The sandbox's Claude Code
-// hook sends its transcript to this CLI's proxy through the sandbox bridge
-// (proxy/sandbox-bridge.mjs), so its sessions show in the local dashboard.
+// dashboard shows them, read from the evidence viewer. Claude Code sends
+// transcripts and Codex sends submitted prompts to this CLI's proxy through
+// the sandbox bridge (proxy/sandbox-bridge.mjs), so their sessions show locally.
 //
 // Lima picks the VM type for the host: macOS and Linux work; Windows is
 // experimental. Sign in to Claude Code or Codex inside the sandbox: no key is

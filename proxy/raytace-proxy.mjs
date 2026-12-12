@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { codexPromptExchange } from './codex-prompt-event.mjs';
 import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
@@ -29,7 +30,7 @@ import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
-import { redactionSettings } from './redact.mjs';
+import { redactionSettings, redactValue } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
@@ -488,6 +489,12 @@ async function ingestFromSandbox(sandbox, note) {
   const fork = note?.fork == null ? null : FORK_ID.test(note.fork) ? playground.forkOf(note.fork, sandbox) : false;
   if (fork === false || (note?.fork != null && !fork)) return { status: 403, body: { error: 'Unknown Playground fork.' } };
   const filedUnder = fork ? fork.id : sandbox;
+  if (note?.kind === 'codex-prompt') {
+    const event = codexPromptExchange(filedUnder, note, { startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) });
+    if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
+    await record({ ...event, request: { ...event.request, payload: redactValue(redact(event.request.payload), redaction.options).value } });
+    return { status: 202, body: { accepted: true } };
+  }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
   const snapshot = written.path ? sandboxSnapshot(note.snapshot) : null;
   if (snapshot) {

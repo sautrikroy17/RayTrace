@@ -34,7 +34,7 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
   const bridge = startSandboxBridge({
     dataDir: dir,
     port: 0,
-    maxBody: 64,
+    maxBody: 2048,
     ingest: async (sandbox, note) => {
       if (shouldThrow) throw new Error('disk full');
       lastCall = { sandbox, note };
@@ -78,7 +78,7 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     const tooLarge = await fetch(`${base}/raytace/ingest/claude-code`, {
       method: 'POST',
       headers: { 'x-raytace-sandbox-token': token },
-      body: JSON.stringify({ data: 'x'.repeat(100) }),
+      body: JSON.stringify({ data: 'x'.repeat(2100) }),
     });
     assert.equal(tooLarge.status, 413);
 
@@ -90,6 +90,16 @@ test('sandbox bridge authenticates sandboxes, validates bodies, enforces size li
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { ok: true, offset: 42 });
     assert.deepEqual(lastCall, { sandbox: 'rtp-0123456789abcdef0123456789abcdef', note: { offset: 42 } });
+
+    const codex = await fetch(`${base}/raytace/ingest/codex`, {
+      method: 'POST',
+      headers: { 'x-raytace-sandbox-token': token, 'content-type': 'application/json' },
+      body: JSON.stringify({ session_id: '12345678-1234-1234-1234-123456789abc', turn_id: 'turn_1', prompt: 'List files' }),
+    });
+    assert.equal(codex.status, 200);
+    assert.deepEqual(lastCall, { sandbox: 'rtp-0123456789abcdef0123456789abcdef', note: {
+      session_id: '12345678-1234-1234-1234-123456789abc', turn_id: 'turn_1', prompt: 'List files', kind: 'codex-prompt',
+    } });
 
     shouldThrow = true;
     const errRes = await fetch(`${base}/raytace/ingest/claude-code`, {

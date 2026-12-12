@@ -101,7 +101,7 @@ export function startSandboxBridge({
       }
       return;
     }
-    if (req.method !== 'POST' || pathname !== '/raytace/ingest/claude-code') return json(404, { error: 'Unknown endpoint.' });
+    if (req.method !== 'POST' || !['/raytace/ingest/claude-code', '/raytace/ingest/codex'].includes(pathname)) return json(404, { error: 'Unknown endpoint.' });
     const entry = await sandboxEntryFor(req.headers['x-raytace-sandbox-token']);
     const sandbox = entry?.id ?? null;
     if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
@@ -118,7 +118,7 @@ export function startSandboxBridge({
     try { note = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return json(400, { error: 'Invalid JSON.' }); }
     if (!note || typeof note !== 'object' || Array.isArray(note)) return json(400, { error: 'Expected JSON object.' });
     try {
-      const { status, body } = await ingest(sandbox, note);
+      const { status, body } = await ingest(sandbox, pathname.endsWith('/codex') ? { ...note, kind: 'codex-prompt' } : note);
       json(status, body);
     } catch (error) { json(500, { error: error.message }); }
   });
