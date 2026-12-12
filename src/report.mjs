@@ -96,6 +96,16 @@ const REDIS_AUTH = /(?<=\bredis-cli\s+-a\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}
 const AZURE_ACCOUNT_KEY = /(?<=--account-key\s+["']?)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
 const OPENSSL_PASS = /(\bopenssl\s+\S+\s+-pass\s+pass:)(?!\[REDACTED|\$)[^\s"'&]{8,}/gi;
 const OPENSSL_PASS_FLAG = /(\bopenssl\s+\S+\s+-pass\s+)(?!\[REDACTED|\$|-)[^\s"'&]{8,}/gi;
+// Flags that write a secret without naming one: a registry's `_authToken`
+// (`npm config set //registry.npmjs.org/:_authToken <token>`) and the value
+// `gh secret`/`gh variable set` and `redis-cli --pass` take. The stored trace
+// keeps a per-command rule for each (proxy/redact.mjs); the report had none,
+// so these reached public pull-request comments. Both are anchored on a
+// command boundary and stop at the next one, so a `-a` or a later command's
+// flag is not masked with them. `--body-file`, `--notes-file` and a `$VAR`
+// take no secret and stay readable.
+const REGISTRY_AUTH_TOKEN = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:npm|pnpm|yarn)\s+(?:config\s+)?set\b[^\n;&|]*?(?:_authToken|\._auth)\s+["']?)(?!\[REDACTED|\$)[^\s"'&;|`]{8,}/gim;
+const CLI_SECRET_VALUE = /((?:^|[;&|]\s*)(?:sudo\s+)?(?:gh\s+secret\s+set|gh\s+variable\s+set|redis-cli)\b[^\n;&|]*?\s(?:--body|--pass|-a)(?:=|\s)\s*["']?)(?!\[REDACTED|\$)[^\s"'&;|`]{8,}/gim;
 const URL_TOKEN_USER = /(\b[a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED|\$)[^\s:/@]{8,}(?=@)/gi;
 const URL_EMPTY_USER = /(\b[a-z][a-z0-9+.-]*:\/\/:)(?!\[REDACTED|\$)[^\s@/]{8,}(?=@)/gi;
 
@@ -115,6 +125,8 @@ export function redactSecrets(text) {
   out = out.replace(AWS_CONFIG_SECRET, () => { count += 1; return '[REDACTED]'; });
   out = out.replace(URL_PASSWORD, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_PASS_FLAG, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(REGISTRY_AUTH_TOKEN, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
+  out = out.replace(CLI_SECRET_VALUE, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(OPENSSL_PASS, (_, prefix) => { count += 1; return `${prefix}[REDACTED]`; });
   out = out.replace(EXTENDED_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
   out = out.replace(JSON_NAMED_SECRET, (_, name) => { count += 1; return `${name}[REDACTED]`; });
