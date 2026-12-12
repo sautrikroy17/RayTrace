@@ -370,3 +370,17 @@ test('a named file tool is placed by what it does, not just its name', () => {
   // A read tool is still a read, whatever its arguments look like.
   assert.equal(callCategory('view_image', { path: 'a.png' }).category, 'read');
 });
+
+test('wrapper flags on sudo, env, timeout, and package managers do not hide the real command', () => {
+  assert.equal(categoryOf('sudo -u node rm -rf dist'), 'delete');
+  assert.equal(categoryOf('sudo -E npm test'), 'test');
+  assert.equal(categoryOf('env -u DEBUG git push'), 'git');
+  assert.equal(categoryOf('timeout -k 5s 30s pytest'), 'test');
+  assert.equal(categoryOf('nice -n 10 npm run build'), 'build');
+  assert.equal(categoryOf('pnpm --filter web test'), 'test');
+  assert.equal(categoryOf('pnpm -F @app/web build'), 'build');
+  assert.equal(categoryOf('npm --prefix app run build'), 'build');
+  assert.equal(categoryOf('yarn --cwd app test'), 'test');
+  assert.equal(categoryOf('bash -eo pipefail -c "npm test"'), 'test');
+  assert.equal(categoryOf('bash script.sh -c'), 'run');
+});

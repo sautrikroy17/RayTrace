@@ -268,8 +268,29 @@ function scriptCategory(name) {
 const VAGUE = Symbol('vague'); // a real program no rule places
 const QUIETLY = Symbol('quiet'); // nothing worth a category
 const has = (args, ...flags) => args.some((arg) => flags.includes(arg));
-const firstPlain = (args) => args.find((arg) => !arg.startsWith('-') && !/^\w+=/.test(arg));
-const afterPlain = (args) => { const index = args.findIndex((arg) => !arg.startsWith('-') && !/^\w+=/.test(arg)); return index < 0 ? [] : args.slice(index + 1); };
+const SUDO_VALUE_FLAGS = new Set(['-u', '-g', '-C', '-D', '-R', '-T', '-U', '-p', '-r', '-t', '-h', '--user', '--group', '--chdir', '--host', '--prompt', '--role', '--type']);
+const ENV_VALUE_FLAGS = new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string']);
+const TIMEOUT_VALUE_FLAGS = new Set(['-k', '-s', '--kill-after', '--signal']);
+const PKG_VALUE_FLAGS = new Set(['-C', '--cwd', '--prefix', '-F', '--filter', '-w', '--workspace', '--workspaces', '--userconfig', '--cache', '--registry']);
+const stripFlags = (args, valued) => {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') { out.push(...args.slice(i + 1)); break; }
+    if (arg.startsWith('-')) {
+      if (!arg.includes('=') && valued.has(arg) && i + 1 < args.length) i += 1;
+      continue;
+    }
+    out.push(arg);
+  }
+  return out;
+};
+const firstPlain = (args, valued = null) => (valued ? stripFlags(args, valued) : args).find((arg) => !arg.startsWith('-') && !/^\w+=/.test(arg));
+const afterPlain = (args, valued = null) => {
+  const list = valued ? stripFlags(args, valued) : args;
+  const index = list.findIndex((arg) => !arg.startsWith('-') && !/^\w+=/.test(arg));
+  return index < 0 ? [] : list.slice(index + 1);
+};
 
 /** Shell words, honouring single and double quotes. */
 function shellWords(text) {
@@ -289,8 +310,41 @@ function programCategory(words) {
     if (/^\$[\w:]+=/.test(word)) { list.shift(); continue; }
     if (/^\$[\w:]+$/.test(word) && list[1] === '=') { list.splice(0, 2); continue; }
     if (word === 'command' && /^-[vV]$/.test(list[1] ?? '')) return QUIETLY;
+    if (word === 'sudo') {
+      list.shift();
+      while (list[0]?.startsWith('-')) {
+        const flag = list.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && SUDO_VALUE_FLAGS.has(flag) && list.length) list.shift();
+      }
+      continue;
+    }
+    if (word === 'env') {
+      list.shift();
+      while (list[0]?.startsWith('-')) {
+        const flag = list.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && ENV_VALUE_FLAGS.has(flag) && list.length) list.shift();
+      }
+      continue;
+    }
+    if (word === 'nice') {
+      list.shift();
+      if (list[0] === '-n' || list[0] === '--adjustment') list.splice(0, 2);
+      else if (/^-(?:n\d+|\d+|--adjustment=)/.test(list[0] ?? '')) list.shift();
+      continue;
+    }
     if (PREFIX.has(word)) { list.shift(); continue; }
-    if (word === 'timeout') { list.splice(0, /^\d/.test(list[1] ?? '') ? 2 : 1); continue; }
+    if (word === 'timeout') {
+      list.shift();
+      while (list[0]?.startsWith('-')) {
+        const flag = list.shift();
+        if (flag === '--') break;
+        if (!flag.includes('=') && TIMEOUT_VALUE_FLAGS.has(flag) && list.length) list.shift();
+      }
+      if (/^\d/.test(list[0] ?? '')) list.shift();
+      continue;
+    }
     if (word === 'xargs') {
       list.shift();
       while (list[0]?.startsWith('-')) list.splice(0, /^-[InLPdEs]$/.test(list[0]) ? 2 : 1);
@@ -310,8 +364,14 @@ function programCategory(words) {
   if (args.length === 1 && has(args, '--version', '--help')) return QUIETLY;
 
   if (SHELLS.has(program)) {
-    const inline = args.findIndex((arg) => /^-\w*c$/.test(arg));
-    return inline >= 0 && args[inline + 1] ? shellResult(args[inline + 1]) : 'run';
+    for (let i = 0; i < args.length; i += 1) {
+      const arg = args[i];
+      if (arg === '--') break;
+      if (!arg.startsWith('-') && !arg.startsWith('+')) break;
+      if (/^-\w*c$/.test(arg)) return args[i + 1] ? shellResult(args[i + 1]) : 'run';
+      if (/^[-+][a-z]*o$/i.test(arg) && i + 1 < args.length) i += 1;
+    }
+    return 'run';
   }
   if (windows === 'powershell' || windows === 'pwsh') return powershellCategory(args);
   if (windows === 'cmd') {
@@ -413,15 +473,16 @@ function programCategory(words) {
   if (program === 'deno') return ['test', 'lint', 'check'].includes(sub) ? 'test' : sub === 'fmt' ? 'edit' : sub === 'install' ? 'build' : 'run';
 
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
-    if (!sub) return program === 'yarn' ? 'build' : VAGUE;
-    if (sub === 'test' || sub === 't') return 'test';
-    if (sub === 'start') return 'run';
-    if (sub === 'run' || sub === 'run-script') {
-      const name = firstPlain(afterPlain(args));
+    const pkgSub = firstPlain(args, PKG_VALUE_FLAGS);
+    if (!pkgSub) return program === 'yarn' ? 'build' : VAGUE;
+    if (pkgSub === 'test' || pkgSub === 't') return 'test';
+    if (pkgSub === 'start') return 'run';
+    if (pkgSub === 'run' || pkgSub === 'run-script') {
+      const name = firstPlain(afterPlain(args, PKG_VALUE_FLAGS));
       return (name && (scriptCategory(name) ?? (SCRIPT_PATH.test(name) ? 'run' : null))) || VAGUE;
     }
-    if (['exec', 'dlx', 'x'].includes(sub)) { const rest = afterPlain(args); return rest.length ? programCategory(rest) : VAGUE; }
-    if (INSTALL_VERBS.has(sub)) return 'build';
+    if (['exec', 'dlx', 'x'].includes(pkgSub)) { const rest = afterPlain(args, PKG_VALUE_FLAGS); return rest.length ? programCategory(rest) : VAGUE; }
+    if (INSTALL_VERBS.has(pkgSub)) return 'build';
     // npm's own verbs. Without these every one was VAGUE, which surfaces as
     // `category: null` and puts the line to Jev, so the Tool column showed a
     // bare "Bash" for the read-only checks a reviewer expects to see as such.
@@ -429,8 +490,8 @@ function programCategory(words) {
     // `config`, `cache` and `pkg` are decided by the noun after them, not by
     // the word alone: `npm config set registry ...` edits the user's ~/.npmrc,
     // and deciding from `config` alone reported it as a read.
-    if (program === 'npm' && (sub === 'config' || sub === 'cache' || sub === 'pkg')) {
-      const verb = firstPlain(afterPlain(args));
+    if (program === 'npm' && (pkgSub === 'config' || pkgSub === 'cache' || pkgSub === 'pkg')) {
+      const verb = firstPlain(afterPlain(args, PKG_VALUE_FLAGS));
       return ['set', 'delete', 'edit', 'add', 'rm', 'clean', 'fix'].includes(verb) ? 'write' : 'read';
     }
     // The lists below are npm's vocabulary, so they are gated on npm: yarn,
@@ -439,17 +500,17 @@ function programCategory(words) {
     // `npm audit` reports and `npm audit fix` repairs: it rewrites package-lock.json
     // and node_modules, so the ask is decided by the word after it. A bare
     // `audit` reads, which is what people run most.
-    if (program === 'npm' && sub === 'audit') {
-      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args)) ?? '') ? 'build' : 'read';
+    if (program === 'npm' && pkgSub === 'audit') {
+      return ['fix', 'fix-up', 'fixpack'].includes(firstPlain(afterPlain(args, PKG_VALUE_FLAGS)) ?? '') ? 'build' : 'read';
     }
     if (program === 'npm' && ['ls', 'll', 'la', 'outdated', 'view', 'info', 'show', 'why', 'fund', 'doctor',
       'repo', 'bugs', 'docs', 'home', 'search', 'query', 'help', 'prefix', 'root', 'bin', 'get', 'explain', 'ping',
-      'whoami'].includes(sub)) return 'read';
+      'whoami'].includes(pkgSub)) return 'read';
     // `pack` builds a tarball beside the manifest, so it writes, not reads.
     if (program === 'npm' && ['pack', 'publish', 'unpublish', 'deprecate', 'dist-tag', 'owner', 'access', 'hook',
-      'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(sub)) return 'write';
-    if (program === 'bun' && SCRIPT_PATH.test(sub)) return 'run';
-    return program === 'npm' ? VAGUE : scriptCategory(sub) ?? VAGUE;
+      'init', 'version', 'set', 'login', 'logout', 'adduser', 'token', 'team', 'org', 'star', 'unstar'].includes(pkgSub)) return 'write';
+    if (program === 'bun' && SCRIPT_PATH.test(pkgSub)) return 'run';
+    return program === 'npm' ? VAGUE : scriptCategory(pkgSub) ?? VAGUE;
   }
   if (program === 'pip' || program === 'pip3') return ['install', 'uninstall', 'download', 'wheel'].includes(sub) ? 'build' : ['list', 'show', 'freeze'].includes(sub) ? 'read' : VAGUE;
   if (['uv', 'poetry', 'pdm', 'bundle'].includes(program)) {
