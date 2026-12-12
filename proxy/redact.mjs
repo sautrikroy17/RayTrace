@@ -784,7 +784,7 @@ function printedWords(text, words) {
  * and quotes (so a JSON-wrapped command reads like a bare one), commands on
  * `;`, `|`, `&` and newlines. One pass; each command's words are read once.
  */
-function redactPositionalSecrets(text, bump) {
+function redactPositionalSecrets(text, bump, { positional = true, stdin = true, replacement = marker('secret') } = {}) {
   const n = text.length;
   const found = [];
   // Two passes over the same words. The positional pass groups a quoted
@@ -842,7 +842,7 @@ function redactPositionalSecrets(text, bump) {
       start = colon + 1;
     }
     const value = text.slice(start, end);
-    if (end - start < 4 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) return;
+    if (end - start < 4 || MARKER.test(value) || value.startsWith('[REDACTED') || REFERENCE.test(value) || PLACEHOLDER.test(value)) return;
     found.push([start, end]);
   };
   const endCommand = (pipe = false) => {
@@ -908,8 +908,8 @@ function redactPositionalSecrets(text, bump) {
     if (wordStart < 0) wordStart = i;
   }
   };
-  scan(false);
-  scan(true);
+  if (positional) scan(false);
+  if (stdin) scan(true);
   if (!found.length) return text;
   found.sort((a, b) => a[0] - b[0]);
   let out = '';
@@ -917,10 +917,15 @@ function redactPositionalSecrets(text, bump) {
   for (const [start, end] of found) {
     if (start < outCursor) continue;
     bump('secret');
-    out += text.slice(outCursor, start) + marker('secret');
+    out += text.slice(outCursor, start) + replacement;
     outCursor = end;
   }
   return out + text.slice(outCursor);
+}
+
+/** Masks secrets piped via echo/printf or fed via <<< here-strings to commands that read them from stdin. */
+export function redactStdinSecrets(text, bump = () => {}, replacement = marker('secret')) {
+  return redactPositionalSecrets(text, bump, { positional: false, stdin: true, replacement });
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

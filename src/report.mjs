@@ -14,6 +14,7 @@ import { paths } from './paths.mjs';
 import { call } from './api.mjs';
 import { claimWarnings } from './claim-warnings.mjs';
 import { safeOneLine as oneLine } from './text-safe.mjs';
+import { redactStdinSecrets } from '../proxy/redact.mjs';
 
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
 export const MARKER = '<!-- raytrace-report -->';
@@ -160,6 +161,7 @@ export function redactSecrets(text) {
     // A function replacement is used verbatim.
     if (masked !== line) out = out.replace(line, () => masked);
   }
+  out = redactStdinSecrets(out, () => { count += 1; }, '[REDACTED]');
   return { text: out, count };
 }
 // Text inside an HTML <code> tag is still read as Markdown on GitHub, so
