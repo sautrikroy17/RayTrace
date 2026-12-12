@@ -28,12 +28,16 @@ export function normalizeErrorLine(text) {
     .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<uuid>')
     .replace(/\b0x[0-9a-f]+\b/gi, '<hex>')
     .replace(/\b[0-9a-f]{16,}\b/gi, '<hex>')
-    // Absolute paths: keep only the basename (the file that mattered).
+    // Absolute paths (POSIX, Windows drive, and UNC): keep only the basename.
     .replace(/(?:\/[\w.@+~-]+){2,}\/([\w.@+~-]+)/g, '<dir>/$1')
+    .replace(/[a-z]:(?:\\[\w.@+~-]+)+\\([\w.@+~-]+)/gi, '<dir>/$1')
+    .replace(/\\\\[\w.-]+\\[\w.$+-]+(?:\\[\w.@+~-]+)*\\([\w.@+~-]+)/g, '<dir>/$1')
+    .replace(/(?:\/tmp|\/var\/tmp)\/(?:tmp[._-]?[a-z0-9]{4,}|raytrace-[a-z0-9_-]+)\b/gi, '<dir>/<tmp>')
     .replace(/\b\d{4}-\d{2}-\d{2}(?:[t ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?z?)?\b/g, '<date>')
     .replace(/\b\d+(?:\.\d+)?\s*(ms|s|sec|seconds|bytes|kb|mb|gb)\b/g, '<n>$1')
     .replace(/:\d+(?::\d+)?\b/g, ':<n>') // file:line:col
-    .replace(/\bpid[= ]\d+\b/g, 'pid=<n>')
+    .replace(/\((\d+),(\d+)\)/g, '(<n>,<n>)') // file.ts(line,col)
+    .replace(/\bpid[:= ]\s*\d+\b/gi, 'pid=<n>')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 240);
