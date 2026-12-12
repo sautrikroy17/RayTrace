@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -118,7 +118,7 @@ test('sandbox bridge files Codex fork prompts under the fork and rejects unknown
   assert.equal(envRun.status, 0, envRun.stderr);
   const proxy = spawn(process.execPath, [join(root, 'proxy', 'raytace-proxy.mjs')], {
     cwd: home,
-    env: { ...JSON.parse(envRun.stdout), RAYTRACE_BRIDGE_PORT: String(bridgePort), RAYTACE_GVISOR_FORWARDER: '0' },
+    env: { ...JSON.parse(envRun.stdout), RAYTRACE_BRIDGE_PORT: String(bridgePort), RAYTACE_GVISOR_FORWARDER: '0', RAYTACE_ARCHIVE_JSONL: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(async () => {
@@ -154,13 +154,26 @@ test('sandbox bridge files Codex fork prompts under the fork and rejects unknown
   });
   assert.equal(accepted.status, 202, await accepted.text());
 
+  const secret = 'ghp_1234567890abcdef1234567890abcdef1234';
+  const secretPrompt = await fetch(`http://127.0.0.1:${bridgePort}/raytace/ingest/codex`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': token },
+    body: JSON.stringify({ ...note, turn_id: 'turn_secret', prompt: `Use token ${secret}` }),
+  });
+  assert.equal(secretPrompt.status, 202, await secretPrompt.text());
+
+  const archive = await readFile(join(home, 'events.jsonl'), 'utf8');
+  assert.ok(!archive.includes(secret), 'JSONL archive must redact secrets from Codex prompts');
+  assert.ok(archive.includes('[REDACTED:github_token]'));
+
   const readStore = openEvidenceStore(join(home, 'evidence.db'), { readOnly: true });
   try {
     const traces = await readTraces(readStore, { includeHistory: true, evidence: false });
-    assert.equal(traces.length, 1);
-    assert.equal(traces[0].sandboxId, FORK);
-    assert.equal(traces[0].forkId, FORK);
-    assert.equal(traces[0].title, note.prompt);
+    assert.equal(traces.length, 2);
+    const forkTrace = traces.find((item) => item.forkId === FORK);
+    assert.ok(forkTrace);
+    assert.equal(forkTrace.sandboxId, FORK);
+    assert.equal(forkTrace.title, note.prompt);
   } finally {
     readStore.close();
   }

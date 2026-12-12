@@ -30,7 +30,7 @@ import { startGvisorForwarder, sandboxFactPage } from './gvisor-forwarder.mjs';
 import { startPlayground, FORK_ID } from './playground.mjs';
 import { omitToolChunkIds } from './tool-metadata.mjs';
 import { openEvidenceStore } from './evidence-store.mjs';
-import { redactionSettings } from './redact.mjs';
+import { redactionSettings, redactValue } from './redact.mjs';
 import { startSandboxBridge } from './sandbox-bridge.mjs';
 import { localSandboxes, VM } from './local-sandboxes.mjs';
 import { loadFilePolicy } from '../src/file-policy.mjs';
@@ -492,7 +492,7 @@ async function ingestFromSandbox(sandbox, note) {
   if (note?.kind === 'codex-prompt') {
     const event = codexPromptExchange(filedUnder, note, { startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) });
     if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
-    await record(event);
+    await record({ ...event, request: { ...event.request, payload: redactValue(redact(event.request.payload), redaction.options).value } });
     return { status: 202, body: { accepted: true } };
   }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
