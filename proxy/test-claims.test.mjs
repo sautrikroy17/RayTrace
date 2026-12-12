@@ -232,6 +232,8 @@ test('isTestRunnerCommand ignores quoted separators and unwraps nested inline sh
     'bash -lc "cd app && npm test" && echo done',
     'timeout 30s bash -lc "echo \'ready; go\' && pytest -q"',
     'bash -o pipefail -lc "echo \\"ok\\" && npm test"',
+    'bash -eo pipefail -c "npm test"',
+    'bash -euo pipefail -c "pytest -q"',
     'sh -c \'echo ok\' && sh -c \'vitest run\'',
   ]) {
     assert.equal(isTestRunnerCommand(wrappedTest), true, wrappedTest);
@@ -243,4 +245,15 @@ test('isTestRunnerCommand ignores quoted separators and unwraps nested inline sh
     checkTestClaims('All tests pass.', [{ kind: 'command', name: 'Bash', argv: ['/bin/bash', '-lc', 'cd app && npm test'], exit_code: 0, verified: true }]),
     [],
   );
+
+  // When observed argv is recorded, it takes precedence over call.proposed.
+  const spoofed = checkTestClaims('All tests pass.', [{
+    kind: 'command',
+    name: 'Bash',
+    proposed: 'npm test',
+    argv: ['echo', 'not running tests'],
+    exit_code: 0,
+    verified: true,
+  }]);
+  assert.equal(spoofed[0]?.reason, 'no_test_run');
 });

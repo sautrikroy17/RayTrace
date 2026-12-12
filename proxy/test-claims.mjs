@@ -54,7 +54,7 @@ const TEST_SUBCOMMAND = new Set(['deno', 'playwright', 'cargo', 'go', 'dotnet', 
 // the subcommand (`pnpm --filter web test`, `npm --prefix app test`).
 const NPM_VALUED = new Set(['--filter', '-F', '--prefix', '-C', '--dir', '--cwd', '-w', '--workspace']);
 const TEST_SCRIPT = /^(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w:-]+)?$|^[\w-]+:(?:test|tests|e2e|spec|unit|integration)(?:[:_-][\w-]+)?$|^(?:unit|e2e|integration)-tests?$/i;
-const SHELL_VALUED_FLAGS = new Set(['-o', '+o']);
+const SHELL_VALUED_FLAGS = /^[-+][a-z]*o$/i;
 const MAX_SHELL_DEPTH = 4;
 
 function stripNonProse(text) {
@@ -140,8 +140,8 @@ function inlineShellCommand(args) {
   while (index < args.length) {
     const arg = args[index];
     if (arg === '--' || !arg.startsWith('-')) break;
-    if (SHELL_VALUED_FLAGS.has(arg)) { index += 2; continue; }
     if (/^-[a-z]*c[a-z]*$/i.test(arg)) return args[index + 1] ?? null;
+    if (SHELL_VALUED_FLAGS.test(arg)) { index += 2; continue; }
     index += 1;
   }
   return null;
@@ -264,9 +264,12 @@ function commandForCall(call) {
 }
 
 function matchedTestCommand(call) {
+  const hasArgv = Array.isArray(call.argv) && call.argv.length > 0;
   const primary = commandForCall(call);
-  if (Array.isArray(call.argv) && call.argv.length && isSegmentTestRunner(call.argv)) return primary || bareCommand(call.argv);
-  if (typeof call.proposed === 'string' && call.proposed.trim() && isTestRunnerCommand(call.proposed)) return primary || call.proposed.trim();
+  if (hasArgv && isSegmentTestRunner(call.argv)) return primary || bareCommand(call.argv);
+  if (!hasArgv && typeof call.proposed === 'string' && call.proposed.trim() && isTestRunnerCommand(call.proposed)) {
+    return primary || call.proposed.trim();
+  }
   if (isTestRunnerCommand(primary)) return primary;
   for (const child of Array.isArray(call.descendants) ? call.descendants : []) {
     if (!Array.isArray(child?.argv) || !child.argv.length) continue;
