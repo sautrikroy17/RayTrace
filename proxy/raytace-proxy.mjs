@@ -13,6 +13,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { codexPromptExchange } from './codex-prompt-event.mjs';
 import { sandboxCopiesToFinalize, stoppedSandboxProjects } from './claude-code-recovery.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
@@ -482,6 +483,12 @@ async function serveDashboard(req, res) {
  * token: copied here and read like a local transcript, filed under the
  * sandbox's rtp- id so its recorded processes join them. Returns {status, body}. */
 async function ingestFromSandbox(sandbox, note) {
+  if (note?.kind === 'codex-prompt') {
+    const event = codexPromptExchange(sandbox, note, { startedAt: await sandboxes.createdAt(sandbox) });
+    if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
+    await record(event);
+    return { status: 202, body: { accepted: true } };
+  }
   // A Playground fork sends with the project's token, so the bridge names
   // the project; the fork's own steps are filed under the fork, and only
   // for a fork RayTrace made of that project.

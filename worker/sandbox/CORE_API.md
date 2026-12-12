@@ -88,7 +88,7 @@ Unless noted, a function raises `ValueError` on bad input and
 - `predates_collector(state)`.
 
 ### Inside the sandbox
-- `install_claude_hooks(container, hook)`: installs, owned by root:
+- `install_claude_hooks(container, hook)`: installs, owned by root, Claude Code hooks and the Codex prompt hook:
   - the hook script;
   - Claude Code's managed settings;
   - Codex's managed config.

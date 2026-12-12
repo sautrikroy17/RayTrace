@@ -670,6 +670,12 @@ class CommandLineTests(unittest.TestCase):
         matcher = settings['hooks']['PreToolUse'][0]['matcher'].split('|')
         for tool in ('Bash', 'Read', 'NotebookRead', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob', 'LS'):
             self.assertIn(tool, matcher)
+        codex_hooks = json.loads(written['/etc/codex/hooks.json'].decode())
+        codex_hook = codex_hooks['hooks']['UserPromptSubmit'][0]['hooks'][0]
+        self.assertEqual(codex_hook['command'], '/usr/local/bin/node /opt/raytace-codex/hook.mjs')
+        self.assertEqual(codex_hook['timeout'], 2)
+        self.assertEqual(written['/opt/raytace-codex/hook.mjs'],
+                         (Path(__file__).parent / 'codex-hook.mjs').read_bytes())
 
     def test_read_sandbox_token_rejects_symlinks_fifos_oversized_and_injection(self):
         valid = 'tok_' + 'a1B2c3D4' * 6

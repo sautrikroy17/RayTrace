@@ -17,7 +17,7 @@ test('the sandbox core\'s Python tests pass', { skip: process.platform === 'win3
 // Exactly what the npm package ships of the core: what a host runs, no tests,
 // caches or local files. A new file is added here on purpose or not at all.
 const PAYLOAD = [
-  'CORE_API.md', 'Dockerfile', 'SYSCALL_CATALOG.md', 'agents.json', 'catalog_numbers.py', 'claude-hook.mjs', 'collector.py',
+  'CORE_API.md', 'Dockerfile', 'SYSCALL_CATALOG.md', 'agents.json', 'catalog_numbers.py', 'claude-hook.mjs', 'codex-hook.mjs', 'collector.py',
   'core/__init__.py', 'core/mechanics.py', 'core/release.py', 'dns_forwarder.py', 'engine.py', 'file_scan.py', 'lima.yaml',
   'network.py', 'projects.py', 'setup.py', 'syscall_catalog.sql', 'viewer.py',
 ].map((path) => `worker/sandbox/${path}`).sort();

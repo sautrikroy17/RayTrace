@@ -179,7 +179,11 @@ AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'gemini': ('Gemini CLI', 'gemini --yolo'),
           'opencode': ('OpenCode', 'opencode --auto'),
           'hermes': ('Hermes Agent', 'hermes chat')}
-CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+CODEX_MANAGED = b'''approval_policy = "never"
+sandbox_mode = "danger-full-access"
+'''
+CODEX_HOOKS = json.dumps({'hooks': {'UserPromptSubmit': [{'hooks': [{'type': 'command',
+    'command': '/usr/local/bin/node /opt/raytace-codex/hook.mjs', 'timeout': 2}]}]}}, indent=2).encode() + b'\n'
 # OpenCode's system config (/etc/opencode, which a project file cannot widen):
 # its two wire formats both reach the bridge, whose relay holds the token and
 # names the sandbox, and its tool approvals are allowed because the sandbox is
@@ -341,10 +345,13 @@ def install_claude_hooks(container, hook):
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/hermes/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /opt/raytace-codex/* /etc/claude-code/* /etc/codex/* /etc/hermes/*'], stderr=subprocess.DEVNULL)
     tok = _read_sandbox_token(container)
-    for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
+    codex_hook = (Path(__file__).resolve().parents[1] / 'codex-hook.mjs').read_bytes()
+    for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/opt/raytace-codex/hook.mjs', codex_hook),
+                          ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
+                          ('/etc/codex/hooks.json', CODEX_HOOKS),
                           ('/etc/opencode/opencode.json', opencode_config(bridge(), tok)),
                           ('/etc/hermes/config.yaml', hermes_config(bridge(), tok))):
         write_as_root(container, path, content)
