@@ -710,6 +710,73 @@ const POSITIONAL_SECRETS = [
 ];
 
 /**
+ * Commands that read a secret from standard input, so whatever `echo`,
+ * `printf` or a `<<<` here-string feeds them is that secret:
+ * `echo PW | docker login --password-stdin`, `echo TOKEN | gh auth login
+ * --with-token`, `echo PW | sudo -S …`, `echo 'user:PW' | chpasswd`.
+ * Returns 'secret', 'userpass' (chpasswd's `user:password` lines) or null.
+ */
+const STDIN_SECRET_FLAG = /^--(?:password|passwd|token|secret)-stdin$|^--stdin-(?:password|token)$|^--with-token$/;
+const STDIN_PROGRAMS = /^(?:echo|printf|sudo|chpasswd|passwd|htpasswd|gpg2?|openssl|docker|podman|wrangler|cryptsetup|vault)$/;
+function readsSecretFromStdin(grouped) {
+  // A quoted `sh -c "docker login --password-stdin"` is one grouped word here.
+  const words = grouped.flatMap((w) => w.split(/\s+/));
+  if (words.some((w) => STDIN_SECRET_FLAG.test(w))) return 'secret';
+  // The program and at most two wrappers before it (`sudo env docker …`):
+  // each look reads the rest of the command once, so the scan stays linear.
+  for (let k = 0, looked = 0; k < words.length && looked < 3; k += 1) {
+    const name = programOf(words[k]);
+    if (!STDIN_PROGRAMS.test(name) || name === 'echo' || name === 'printf') continue;
+    looked += 1;
+    const rest = words.slice(k + 1);
+    const has = (...pair) => rest.some((w, i) => w === pair[0] && (pair.length === 1 || rest[i + 1] === pair[1]));
+    if (name === 'chpasswd') return 'userpass';
+    if (name === 'sudo') {
+      // Options come before the command; -u/-g/-p/-C/-h/-U/-r/-t/-D take a value.
+      for (let i = 0; i < rest.length && rest[i][0] === '-'; i += 1) {
+        if (rest[i] === '--stdin' || /^-[A-Za-z]*S[A-Za-z]*$/.test(rest[i])) return 'secret';
+        if (/^-[ugpChUrtD]$/.test(rest[i])) i += 1;
+      }
+    }
+    if (name === 'passwd' && has('--stdin')) return 'secret';
+    if (name === 'htpasswd' && rest.some((w) => /^-[A-Za-z]*i[A-Za-z]*$/.test(w))) return 'secret';
+    if (/^gpg2?$/.test(name) && (has('--passphrase-fd', '0') || has('--passphrase-fd=0'))) return 'secret';
+    if (name === 'openssl' && rest.some((w, i) => /^-pass(?:in|out)?$/.test(w) && /^(?:stdin|fd:0)$/.test(rest[i + 1] ?? ''))) return 'secret';
+    if ((name === 'docker' || name === 'podman') && rest[0] === 'secret' && rest[1] === 'create' && rest.slice(2).includes('-')) return 'secret';
+    if (name === 'wrangler' && has('secret', 'put')) return 'secret';
+    if (name === 'cryptsetup' && (has('--key-file', '-') || has('--key-file=-') || has('-d', '-'))) return 'secret';
+    if (name === 'vault' && rest[0] === 'login' && rest.includes('-')) return 'secret';
+  }
+  return null;
+}
+
+/**
+ * The words `echo` or `printf` prints, as [start, end] spans: echo's operands
+ * after its -n/-e/-E options, printf's arguments (or its format when it has
+ * none and no `%`). Null for anything else, or when the output is built by a
+ * command substitution, which is not the secret itself.
+ */
+function printedWords(text, words) {
+  const at = words.findIndex(([start, end]) => {
+    const name = programOf(text.slice(start, end));
+    return name === 'echo' || name === 'printf' || STDIN_PROGRAMS.test(name) || POSITIONAL_SECRETS.some((h) => h.programs.test(name));
+  });
+  if (at < 0) return null;
+  const name = programOf(text.slice(words[at][0], words[at][1]));
+  if (name !== 'echo' && name !== 'printf') return null;
+  const tail = text.slice(words[at][1], words.at(-1)[1]);
+  if (tail.includes('`') || tail.includes('$(')) return null;
+  let operands = words.slice(at + 1);
+  if (name === 'echo') {
+    while (operands.length && /^-[neE]+$/.test(text.slice(operands[0][0], operands[0][1]))) operands = operands.slice(1);
+    return operands;
+  }
+  while (operands.length && text.slice(operands[0][0], operands[0][1]) === '--') operands = operands.slice(1);
+  if (operands.length > 1) return operands.slice(1);
+  return operands.length && !text.slice(operands[0][0], operands[0][1]).includes('%') ? operands : null;
+}
+
+/**
  * Secrets a command takes as a positional argument rather than behind a flag
  * or after `=`: `npm config set …:_authToken VALUE`, `aws configure set
  * aws_secret_access_key VALUE`, `git config github.token VALUE`, rclone's
@@ -720,6 +787,12 @@ const POSITIONAL_SECRETS = [
 function redactPositionalSecrets(text, bump) {
   const n = text.length;
   const found = [];
+  // Two passes over the same words. The positional pass groups a quoted
+  // argument only after a positional program, as before, so a command quoted
+  // inside `sh -c "…"` or `echo "…" >> file` is still read word by word. The
+  // stdin pass groups one after echo/printf and the stdin readers, so a fed
+  // value holding `;` or `|` stays one value.
+  const scan = (stdinPass) => {
   let words = [];
   let wordStart = -1;
   const isBoundary = (c, i) => c === 32 || c === 9 || c === 34 || c === 39 || c === 96
@@ -756,12 +829,38 @@ function redactPositionalSecrets(text, bump) {
     words.push([start, end]);
     if (!programSeen) {
       const name = programOf(text.slice(start, end));
-      programSeen = POSITIONAL_SECRETS.some((h) => h.programs.test(name));
+      programSeen = stdinPass ? STDIN_PROGRAMS.test(name) : POSITIONAL_SECRETS.some((h) => h.programs.test(name));
     }
   };
-  const endCommand = () => {
+  // A value fed to a command that reads a secret from stdin: what the command
+  // before the pipe printed, or the command's own `<<<` here-string.
+  let printed = null;
+  const maskFed = ([start, end], kind) => {
+    if (kind === 'userpass') {
+      const colon = text.indexOf(':', start);
+      if (colon < 0 || colon >= end - 1) return;
+      start = colon + 1;
+    }
+    const value = text.slice(start, end);
+    if (end - start < 4 || MARKER.test(value) || REFERENCE.test(value) || PLACEHOLDER.test(value)) return;
+    found.push([start, end]);
+  };
+  const endCommand = (pipe = false) => {
     programSeen = false;
     if (!words.length) return;
+    const fedBy = printed;
+    printed = null;
+    const texts = words.map(([start, end]) => text.slice(start, end));
+    const kind = stdinPass ? readsSecretFromStdin(texts) : null;
+    if (kind) {
+      for (const span of fedBy ?? []) maskFed(span, kind);
+      texts.forEach((w, k) => {
+        if (w === '<<<' && k + 1 < words.length) maskFed(words[k + 1], kind);
+        else if (w.startsWith('<<<') && w.length > 3) maskFed([words[k][0] + 3, words[k][1]], kind);
+      });
+    }
+    if (pipe && stdinPass) printed = printedWords(text, words);
+    if (stdinPass) { words = []; return; }
     let handler = null;
     let at = 0;
     for (; at < words.length && !handler; at += 1) {
@@ -802,16 +901,21 @@ function redactPositionalSecrets(text, bump) {
     const separator = c === 59 || c === 124 || c === 38 || c === 10 || c === 13;
     if (separator || isBoundary(c, i)) {
       if (wordStart >= 0) { pushWord(wordStart, i); wordStart = -1; }
-      if (separator) endCommand();
+      // A single `|` (or `|&`) pipes; `||` does not.
+      if (separator) endCommand(c === 124 && text.charCodeAt(i + 1) !== 124 && text.charCodeAt(i - 1) !== 124);
       continue;
     }
     if (wordStart < 0) wordStart = i;
   }
+  };
+  scan(false);
+  scan(true);
   if (!found.length) return text;
   found.sort((a, b) => a[0] - b[0]);
   let out = '';
   let outCursor = 0;
   for (const [start, end] of found) {
+    if (start < outCursor) continue;
     bump('secret');
     out += text.slice(outCursor, start) + marker('secret');
     outCursor = end;
