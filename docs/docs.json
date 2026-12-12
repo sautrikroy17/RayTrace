@@ -35,7 +35,7 @@
       },
       {
         "label": "Integrations",
-        "href": "/mcp"
+        "href": "/integrations"
       },
       {
         "label": "GitHub",
@@ -86,7 +86,7 @@
           "sdk",
           "commands",
           "v1-contract",
-          "mcp",
+          "integrations",
           "external-services"
         ]
       },

@@ -27,10 +27,10 @@ raytrace open
 - Use `--codex` instead of `--claude` to start Codex, or leave both off for a plain shell where you run `claude` or `codex` yourself.
 - `connect` prints a link to the dashboard showing only this sandbox's prompts. Run `raytrace open` to open the full local dashboard and sign your browser in. The dashboard is at `http://127.0.0.1:8797` by default. If you set `RAYTACE_PORT` in `~/.raytrace/config.env`, the dashboard is on that port instead.
 
-The npm package needs **Node.js 22.16–22.x or 24+** (`node --version`) on macOS or Linux. The PyPI package installs the same CLI with its own Node.js, so you don't need Node on the machine. Where the docs say `npx -y @raytrace-cli/cli@latest` (for example in [MCP setup](/mcp)), use `uvx --from raytrace-cli raytrace` instead.
+The npm package needs **Node.js 22.16–22.x or 24+** (`node --version`) on macOS or Linux. The PyPI package installs the same CLI with its own Node.js, so you don't need Node on the machine. Where the docs say `npx -y @raytrace-cli/cli@latest` (for example in [MCP setup](/integrations)), use `uvx --from raytrace-cli raytrace` instead.
 
 <Tip>
-Or skip the commands and ask your editor's agent: [set up MCP](/mcp), then say "create a local sandbox and connect this repo".
+Or skip the commands and ask your editor's agent: [set up MCP](/integrations), then say "create a local sandbox and connect this repo".
 </Tip>
 
 ## What you need

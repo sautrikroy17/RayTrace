@@ -20,7 +20,7 @@ RayTrace runs Claude Code or Codex in an isolated sandbox, records what actually
   <Card title="What a session shows" icon="eye" href="/session">
     Tool calls, sandbox evidence, changes, Playground and more.
   </Card>
-  <Card title="Set up in your editor" icon="plug" href="/mcp">
+  <Card title="Set up in your editor" icon="plug" href="/integrations">
     Let your editor's agent create and drive sandboxes over MCP.
   </Card>
 </CardGroup>
