@@ -483,18 +483,18 @@ async function serveDashboard(req, res) {
  * token: copied here and read like a local transcript, filed under the
  * sandbox's rtp- id so its recorded processes join them. Returns {status, body}. */
 async function ingestFromSandbox(sandbox, note) {
-  if (note?.kind === 'codex-prompt') {
-    const event = codexPromptExchange(sandbox, note, { startedAt: await sandboxes.createdAt(sandbox) });
-    if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
-    await record(event);
-    return { status: 202, body: { accepted: true } };
-  }
   // A Playground fork sends with the project's token, so the bridge names
   // the project; the fork's own steps are filed under the fork, and only
   // for a fork RayTrace made of that project.
   const fork = note?.fork == null ? null : FORK_ID.test(note.fork) ? playground.forkOf(note.fork, sandbox) : false;
   if (fork === false || (note?.fork != null && !fork)) return { status: 403, body: { error: 'Unknown Playground fork.' } };
   const filedUnder = fork ? fork.id : sandbox;
+  if (note?.kind === 'codex-prompt') {
+    const event = codexPromptExchange(filedUnder, note, { startedAt: fork ? fork.created_at : await sandboxes.createdAt(sandbox) });
+    if (!event) return { status: 400, body: { error: 'Expected a Codex UserPromptSubmit event.' } };
+    await record(event);
+    return { status: 202, body: { accepted: true } };
+  }
   const written = await appendSandboxTranscript(filedUnder, note).catch(() => ({ status: 500, body: { error: 'Transcript copy could not be written.' } }));
   const snapshot = written.path ? sandboxSnapshot(note.snapshot) : null;
   if (snapshot) {

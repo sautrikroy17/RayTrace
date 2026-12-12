@@ -18,7 +18,7 @@ export function codexPromptNote(value) {
 /** A prompt-only exchange for the Prompts view; runtime activity remains recorded separately. */
 export function codexPromptExchange(sandboxId, value, { startedAt = null, now = Date.now() } = {}) {
   const note = codexPromptNote(value);
-  if (!/^rtp-[a-f0-9]{32}$/.test(sandboxId ?? '') || !note) return null;
+  if (!/^rt[pf]-[a-f0-9]{32}$/.test(sandboxId ?? '') || !note) return null;
   const spanId = createHash('sha256').update(['raytrace-codex-prompt', sandboxId, note.session_id, note.turn_id].join('\0'))
     .digest('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12}).*/, '$1-$2-$3-$4-$5');
   const at = new Date(now).toISOString();

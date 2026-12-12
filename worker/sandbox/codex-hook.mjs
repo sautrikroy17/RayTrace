@@ -25,7 +25,15 @@ try {
   await fetch(BROKER, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-raytace-sandbox-token': readFileSync(join(home, '.raytace', 'sandbox-token'), 'utf8').trim() },
-    body: JSON.stringify({ session_id: event.session_id, turn_id: event.turn_id, model: event.model, prompt: event.prompt }),
+    body: JSON.stringify({
+      session_id: event.session_id,
+      turn_id: event.turn_id,
+      model: event.model,
+      prompt: event.prompt,
+      // A Playground fork carries its own rtf- id while reusing the parent
+      // sandbox's token, so the proxy files its prompts under the fork.
+      ...(/^rtf-[a-f0-9]{32}$/.test(process.env.RAYTRACE_SESSION ?? '') ? { fork: process.env.RAYTRACE_SESSION } : {}),
+    }),
     signal: AbortSignal.timeout(800),
   });
 } catch { /* RayTrace not running, or a malformed event: stay silent */ }
